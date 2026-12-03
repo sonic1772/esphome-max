@@ -20,6 +20,18 @@ void MaxClimate::setup() {
   this->current_temperature = NAN;
   this->action = climate::CLIMATE_ACTION_IDLE;
   this->preset = climate::CLIMATE_PRESET_NONE;
+  // Letzten bekannten Zustand anzeigen, bis das Thermostat sich meldet (nur Anzeige, es wird nichts gesendet)
+  auto restore = this->restore_state_();
+  if (restore.has_value())
+    restore->apply(this);
+  this->measured_pref_ = this->make_entity_preference<float>(0x4D415854);
+  float measured;
+  if (this->measured_pref_.load(&measured) && !std::isnan(measured) && measured > 0.0f && measured < 50.0f) {
+    this->current_temperature = measured;
+    if (this->temperature_sensor_ != nullptr)
+      this->temperature_sensor_->publish_state(measured);
+  }
+  this->publish_state();
 }
 
 void MaxClimate::dump_config() {
@@ -57,6 +69,8 @@ void MaxClimate::on_thermostat_info(const ThermostatInfo &info) {
   }
   this->target_temperature = info.target;
   if (!std::isnan(info.measured)) {
+    if (this->current_temperature != info.measured)
+      this->measured_pref_.save(&info.measured);
     this->current_temperature = info.measured;
     if (this->temperature_sensor_ != nullptr)
       this->temperature_sensor_->publish_state(info.measured);

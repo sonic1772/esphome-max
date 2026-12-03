@@ -43,6 +43,8 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   MaxRF *parent_{nullptr};
   uint32_t address_{0};
   float last_off_target_{20.0f};
+  // Letzte gemessene Ist-Temperatur, über Neustarts gemerkt – das Thermostat meldet sie nur selten
+  ESPPreferenceObject measured_pref_;
   sensor::Sensor *temperature_sensor_{nullptr};
   sensor::Sensor *valve_sensor_{nullptr};
   sensor::Sensor *rssi_sensor_{nullptr};
