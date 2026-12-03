@@ -9,7 +9,7 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 | Stufe | Inhalt | Status |
 |---|---|---|
 | 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, ungetestet** |
-| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Duty-Cycle, `climate`-Entitäten | geplant |
+| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | geplant |
 | 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | geplant |
 | 4 | Fensterkontakte (echt/virtuell), Batterie, Ventilstellung, Wochenprogramme | geplant |
 
