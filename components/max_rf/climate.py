@@ -1,5 +1,5 @@
 import esphome.codegen as cg
-from esphome.components import binary_sensor, button, climate, sensor
+from esphome.components import binary_sensor, button, climate, number, sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ADDRESS,
@@ -19,7 +19,7 @@ from esphome.const import (
 from . import CONF_MAX_RF_ID, MaxRF, max_rf_ns
 
 DEPENDENCIES = ["max_rf"]
-AUTO_LOAD = ["sensor", "binary_sensor", "button"]
+AUTO_LOAD = ["sensor", "binary_sensor", "button", "number"]
 
 CONF_VALVE = "valve"
 CONF_RSSI = "rssi"
@@ -33,6 +33,46 @@ CONF_UNLINK_BUTTON = "unlink_button"
 
 MaxClimate = max_rf_ns.class_("MaxClimate", climate.Climate, cg.Component)
 MaxStatusButton = max_rf_ns.class_("MaxStatusButton", button.Button)
+MaxSendSettingsButton = max_rf_ns.class_("MaxSendSettingsButton", button.Button)
+MaxSettingNumber = max_rf_ns.class_("MaxSettingNumber", number.Number, cg.Component)
+
+CONF_INITIAL_VALUE = "initial_value"
+CONF_SEND_SETTINGS_BUTTON = "send_settings_button"
+
+# Einstellungen mit Zahlenfeld in HA: Schlüssel -> (Index, min, max, Schritt, Standard, Einheit, Symbol)
+SETTING_NUMBERS = {
+    "comfort_temperature": (0, 4.5, 30.5, 0.5, 21.0, UNIT_CELSIUS, "mdi:sun-thermometer"),
+    "eco_temperature": (1, 4.5, 30.5, 0.5, 17.0, UNIT_CELSIUS, "mdi:snowflake-thermometer"),
+    "temperature_offset": (2, -3.5, 3.5, 0.5, 0.0, UNIT_CELSIUS, "mdi:thermometer-plus"),
+    "window_open_temperature": (3, 4.5, 30.5, 0.5, 12.0, UNIT_CELSIUS, "mdi:window-open-variant"),
+    "window_open_duration": (4, 0, 60, 5, 15.0, "min", "mdi:timer-outline"),
+    "boost_duration": (5, 0, 60, 5, 5.0, "min", "mdi:rocket-launch"),
+    "boost_valve": (6, 0, 100, 5, 80.0, UNIT_PERCENT, "mdi:valve-open"),
+}
+# Selten geänderte Einstellungen nur als feste Werte in der YAML
+SETTING_CONSTANTS = {
+    "max_temperature": (7, cv.float_range(min=4.5, max=30.5), 30.5),
+    "min_temperature": (8, cv.float_range(min=4.5, max=30.5), 4.5),
+    # 0 = Samstag, 1 = Sonntag, … 6 = Freitag
+    "decalcification_day": (9, cv.int_range(min=0, max=6), 0),
+    "decalcification_hour": (10, cv.int_range(min=0, max=23), 12),
+    "max_valve": (11, cv.int_range(min=0, max=100), 100),
+    "valve_offset": (12, cv.int_range(min=0, max=100), 0),
+}
+
+
+def _setting_number_schema(key):
+    _, mn, mx, step, default, unit, icon = SETTING_NUMBERS[key]
+    return number.number_schema(
+        MaxSettingNumber,
+        unit_of_measurement=unit,
+        icon=icon,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+    ).extend(
+        {
+            cv.Optional(CONF_INITIAL_VALUE, default=default): cv.float_range(min=mn, max=mx),
+        }
+    ).extend(cv.COMPONENT_SCHEMA)
 MaxLinkButton = max_rf_ns.class_("MaxLinkButton", button.Button)
 MaxUnlinkButton = max_rf_ns.class_("MaxUnlinkButton", button.Button)
 
@@ -91,6 +131,13 @@ CONFIG_SCHEMA = (
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             cv.Optional(CONF_VIRTUAL_WALL_THERMOSTAT): VWT_SCHEMA,
+            **{cv.Optional(k): _setting_number_schema(k) for k in SETTING_NUMBERS},
+            **{cv.Optional(k, default=d): v for k, (_, v, d) in SETTING_CONSTANTS.items()},
+            cv.Optional(CONF_SEND_SETTINGS_BUTTON): button.button_schema(
+                MaxSendSettingsButton,
+                entity_category=ENTITY_CATEGORY_CONFIG,
+                icon="mdi:upload",
+            ),
             cv.Optional(CONF_STATUS_BUTTON): button.button_schema(
                 MaxStatusButton,
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -143,3 +190,17 @@ async def to_code(config):
         if conf := vwt.get(CONF_UNLINK_BUTTON):
             b = await button.new_button(_inherit_device(config, conf))
             cg.add(b.set_climate(var))
+
+    for key, (idx, _, d) in SETTING_CONSTANTS.items():
+        cg.add(var.set_setting_value(idx, config[key]))
+    for key, (idx, mn, mx, step, default, _, _) in SETTING_NUMBERS.items():
+        if conf := config.get(key):
+            n = await number.new_number(_inherit_device(config, conf), min_value=mn, max_value=mx, step=step)
+            await cg.register_component(n, conf)
+            cg.add(n.set_climate(var))
+            cg.add(n.set_setting(idx))
+            cg.add(n.set_initial_value(conf[CONF_INITIAL_VALUE]))
+            cg.add(var.set_setting_value(idx, conf[CONF_INITIAL_VALUE]))
+    if conf := config.get(CONF_SEND_SETTINGS_BUTTON):
+        b = await button.new_button(_inherit_device(config, conf))
+        cg.add(b.set_climate(var))

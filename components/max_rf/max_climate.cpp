@@ -15,6 +15,7 @@ static const float MAX_TEMP_MAX = 30.5f;  // gilt beim MAX! als „Ein“ (Venti
 
 void MaxClimate::setup() {
   this->parent_->register_device(this);
+  this->parent_->note_configured_device(this->address_, 1);
   if (this->vwt_address_ != 0) {
     this->parent_->add_virtual_address(this->vwt_address_);
     // Gemerkt wird, mit welcher virtuellen Adresse das Thermostat verknüpft wurde
@@ -131,7 +132,105 @@ void MaxClimate::send_vwt_control_() {
   this->vwt_sent_once_ = true;
 }
 
+// ------------------------------------------------------------ Einstellungen
+
+void MaxSettingNumber::setup() {
+  float v = this->initial_value_;
+  this->pref_ = this->make_entity_preference<float>(0x4D415300 + this->setting_);
+  float stored;
+  if (this->pref_.load(&stored) && !std::isnan(stored))
+    v = stored;
+  this->climate_->set_setting_value(this->setting_, v);
+  this->publish_state(v);
+}
+
+void MaxSettingNumber::control(float value) {
+  this->pref_.save(&value);
+  this->publish_state(value);
+  this->climate_->on_setting_changed(this->setting_, value);
+}
+
+void MaxClimate::on_setting_changed(uint8_t s, float v) {
+  this->settings_[s] = v;
+  // Mehrere Änderungen kurz hintereinander zusammenfassen
+  this->settings_dirty_ = true;
+  this->settings_changed_ms_ = millis();
+}
+
+void MaxClimate::on_paired() {
+  // Frisch angelernt (oder nach Werksreset): Einstellungen kurz danach übertragen
+  ESP_LOGI(TAG, "%06" PRIX32 ": angelernt – Einstellungen folgen", this->address_);
+  this->settings_dirty_ = true;
+  this->settings_changed_ms_ = millis();
+}
+
+static uint8_t temp2(float t) {
+  float v = std::round(t * 2.0f);
+  if (v < 0)
+    v = 0;
+  if (v > 127)
+    v = 127;
+  return uint8_t(v);
+}
+
+std::vector<uint8_t> MaxClimate::config_temperatures_payload_() const {
+  // Wie FHEM: Komfort, Eco, Max, Min, (Offset+3,5)*2, Fenster-auf-Temperatur, Fenster-auf-Dauer/5 min
+  float offset = this->settings_[SETTING_OFFSET];
+  if (offset < -3.5f)
+    offset = -3.5f;
+  if (offset > 3.5f)
+    offset = 3.5f;
+  int dur = int(std::round(this->settings_[SETTING_WINDOW_DURATION] / 5.0f));
+  if (dur < 0)
+    dur = 0;
+  if (dur > 12)
+    dur = 12;
+  return {temp2(this->settings_[SETTING_COMFORT]),
+          temp2(this->settings_[SETTING_ECO]),
+          temp2(this->settings_[SETTING_MAX_TEMP]),
+          temp2(this->settings_[SETTING_MIN_TEMP]),
+          uint8_t(std::round((offset + 3.5f) * 2.0f)),
+          temp2(this->settings_[SETTING_WINDOW_TEMP]),
+          uint8_t(dur)};
+}
+
+std::vector<uint8_t> MaxClimate::config_valve_payload_() const {
+  // Boost: Dauer-Code (0..7 = 0,5,10,15,20,25,30,60 min) << 5 | Ventil/5
+  float bd = this->settings_[SETTING_BOOST_DURATION];
+  uint8_t code;
+  if (bd >= 45.0f) {
+    code = 7;
+  } else {
+    int c5 = int(std::round(bd / 5.0f));
+    code = uint8_t(c5 < 0 ? 0 : (c5 > 6 ? 6 : c5));
+  }
+  int bv = int(std::round(this->settings_[SETTING_BOOST_VALVE] / 5.0f));
+  bv = bv < 0 ? 0 : (bv > 20 ? 20 : bv);
+  // Entkalkung: Tag (0 = Samstag … 6 = Freitag) << 5 | Stunde
+  int day = int(this->settings_[SETTING_DECALC_DAY]) % 7;
+  int hour = int(this->settings_[SETTING_DECALC_HOUR]) % 24;
+  int maxv = int(std::round(this->settings_[SETTING_MAX_VALVE] * 255.0f / 100.0f));
+  int offv = int(std::round(this->settings_[SETTING_VALVE_OFFSET] * 255.0f / 100.0f));
+  return {uint8_t((code << 5) | bv), uint8_t((day << 5) | hour), uint8_t(maxv < 0 ? 0 : (maxv > 255 ? 255 : maxv)),
+          uint8_t(offv < 0 ? 0 : (offv > 255 ? 255 : offv))};
+}
+
+void MaxClimate::send_settings() {
+  this->settings_dirty_ = false;
+  ESP_LOGI(TAG,
+           "%06" PRIX32 ": sende Einstellungen – Komfort %.1f, Eco %.1f, Offset %.1f, Fenster %.1f °C/%.0f min, "
+           "Boost %.0f min/%.0f %%",
+           this->address_, this->settings_[SETTING_COMFORT], this->settings_[SETTING_ECO],
+           this->settings_[SETTING_OFFSET], this->settings_[SETTING_WINDOW_TEMP],
+           this->settings_[SETTING_WINDOW_DURATION], this->settings_[SETTING_BOOST_DURATION],
+           this->settings_[SETTING_BOOST_VALVE]);
+  this->parent_->send(this->address_, CONFIG_TEMPERATURES, this->config_temperatures_payload_());
+  this->parent_->send(this->address_, CONFIG_VALVE, this->config_valve_payload_());
+}
+
 void MaxClimate::loop() {
+  if (this->settings_dirty_ && millis() - this->settings_changed_ms_ >= 5000)
+    this->send_settings();
   // Erst senden, wenn das Thermostat verknüpft ist – sonst ignoriert es die Telegramme und es kostet nur Sendezeit
   if (this->vwt_address_ == 0 || this->vwt_source_ == nullptr || !this->vwt_linked_)
     return;

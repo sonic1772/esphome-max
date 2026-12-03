@@ -65,6 +65,8 @@ class MaxDeviceListener {
   // Das Thermostat meldet seinem (virtuellen) Wandthermostat eine neue Solltemperatur,
   // z. B. weil jemand am Rad gedreht hat oder das Wochenprogramm umschaltet
   virtual void on_setpoint_report(uint8_t mode, float target) {}
+  // Gerät wurde gerade an dieser Zentrale angelernt
+  virtual void on_paired() {}
 };
 
 // Ein Gerät, das wir gehört haben (nur für die Übersicht im Log)
@@ -76,6 +78,18 @@ struct SeenDevice {
   float last_rssi;
   uint32_t last_seen_ms;
   char serial[11];
+};
+
+// Ein an dieser Zentrale angelerntes Gerät (dauerhaft gespeichert – Grundlage für die spätere Begleit-Integration)
+struct PairedDevice {
+  uint32_t address;
+  uint8_t device_type;
+  char serial[11];
+};
+static const uint8_t MAX_PAIRED = 16;
+struct PairedTable {
+  uint8_t count;
+  PairedDevice devices[MAX_PAIRED];
 };
 
 // Ein Telegramm in der Sendewarteschlange
@@ -133,6 +147,11 @@ class MaxRF : public Component,
 
   // --- Anlernen ---
   void start_pairing(uint32_t duration_ms = 60000);
+  const PairedTable &get_paired() const { return this->paired_; }
+  // Gerät aus der Liste der angelernten Geräte entfernen (nur Liste, am Gerät ändert sich nichts)
+  bool forget_device(uint32_t address);
+  // Gerät aus der YAML in die Liste aufnehmen, falls es dort noch fehlt (z. B. vor dieser Version angelernt)
+  void note_configured_device(uint32_t address, uint8_t type);
 
   static const char *type_name(uint8_t type);
   static const char *device_type_name(uint8_t type);
@@ -197,6 +216,9 @@ class MaxRF : public Component,
   uint32_t brake_warn_ms_{0};
 
   // Anlernen
+  void remember_paired_(uint32_t address, uint8_t type, const char *serial);
+  PairedTable paired_{};
+  ESPPreferenceObject paired_pref_;
   uint32_t pairing_until_{0};
   bool pairing_active_{false};
 

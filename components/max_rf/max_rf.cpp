@@ -2,6 +2,7 @@
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/preferences.h"
 
 #include <cinttypes>
 #include <cstdarg>
@@ -695,7 +696,51 @@ bool MaxRF::parse_thermostat_info(const uint8_t *p, size_t len, ThermostatInfo &
 }
 
 
+void MaxRF::remember_paired_(uint32_t address, uint8_t type, const char *serial) {
+  PairedDevice *slot = nullptr;
+  for (uint8_t i = 0; i < this->paired_.count; i++) {
+    if (this->paired_.devices[i].address == address)
+      slot = &this->paired_.devices[i];
+  }
+  if (slot == nullptr) {
+    if (this->paired_.count >= MAX_PAIRED) {
+      ESP_LOGW(TAG, "Liste der angelernten Geräte ist voll (%u)", MAX_PAIRED);
+      return;
+    }
+    slot = &this->paired_.devices[this->paired_.count++];
+  }
+  slot->address = address;
+  slot->device_type = type;
+  strncpy(slot->serial, serial, 10);
+  slot->serial[10] = '\0';
+  this->paired_pref_.save(&this->paired_);
+}
+
+void MaxRF::note_configured_device(uint32_t address, uint8_t type) {
+  for (uint8_t i = 0; i < this->paired_.count; i++) {
+    if (this->paired_.devices[i].address == address)
+      return;
+  }
+  this->remember_paired_(address, type, "");
+}
+
+bool MaxRF::forget_device(uint32_t address) {
+  for (uint8_t i = 0; i < this->paired_.count; i++) {
+    if (this->paired_.devices[i].address != address)
+      continue;
+    for (uint8_t j = i + 1; j < this->paired_.count; j++)
+      this->paired_.devices[j - 1] = this->paired_.devices[j];
+    this->paired_.count--;
+    this->paired_pref_.save(&this->paired_);
+    return true;
+  }
+  return false;
+}
+
 void MaxRF::setup() {
+  this->paired_pref_ = global_preferences->make_preference<PairedTable>(fnv1_hash("max_rf_paired"));
+  if (!this->paired_pref_.load(&this->paired_) || this->paired_.count > MAX_PAIRED)
+    this->paired_.count = 0;
   this->last_summary_ms_ = millis();
   this->airtime_minute_ = millis() / 60000;
   this->gdo0_pin_->setup();
@@ -759,6 +804,11 @@ void MaxRF::dump_config() {
                 "  Übersicht alle: %" PRIu32 " s",
                 this->chip_version_, this->address_, this->brake_enabled_ ? "an" : "AUS",
                 this->summary_interval_ms_ / 1000);
+  ESP_LOGCONFIG(TAG, "  Angelernte Geräte: %u", this->paired_.count);
+  for (uint8_t i = 0; i < this->paired_.count; i++) {
+    const auto &p = this->paired_.devices[i];
+    ESP_LOGCONFIG(TAG, "    %06" PRIX32 "  %s  %s", p.address, device_type_name(p.device_type), p.serial);
+  }
   LOG_PIN("  CS Pin: ", this->cs_);
   LOG_PIN("  GDO0 Pin: ", this->gdo0_pin_);
   if (this->is_failed())
@@ -920,6 +970,12 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
   if (type == PAIR_PING && this->pairing_active_ && (dst == 0 || dst == this->address_)) {
     this->send_pair_pong_(src, msg_cnt);
     ESP_LOGI(TAG, "Anlernen: PairPong an %06" PRIX32 " gesendet", src);
+    if (payload_len >= 13) {
+      char serial[11];
+      memcpy(serial, payload + 3, 10);
+      serial[10] = '\0';
+      this->remember_paired_(src, payload[1], serial);
+    }
 #ifdef USE_TEXT_SENSOR
     this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " PairPong (Anlernen)", this->address_, src);
 #endif
@@ -928,6 +984,10 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
     auto ti = this->time_information_payload_();
     if (!ti.empty())
       this->send(src, TIME_INFORMATION, ti, false, true);
+    for (auto *l : this->device_listeners_) {
+      if (l->get_max_address() == src)
+        l->on_paired();
+    }
   } else if (for_us && type == ACK) {
     if (this->tx_state_ == TxState::WAIT_ACK && !this->tx_queue_.empty()) {
       const TxMessage &m = this->tx_queue_.front();

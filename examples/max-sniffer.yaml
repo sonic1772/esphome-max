@@ -96,6 +96,27 @@ climate:
       name: "Batterie"
     status_button:
       name: "Status abfragen"
+    # Einstellungen als Zahlenfelder (ESP speichert sie, MAX! kann sie nicht auslesen).
+    # Änderungen gehen nach 5 s ans Thermostat, nach dem Anlernen automatisch.
+    comfort_temperature:
+      name: "Komforttemperatur"
+    eco_temperature:
+      name: "Eco-Temperatur"
+    temperature_offset:
+      name: "Temperatur-Offset"
+    window_open_temperature:
+      name: "Fenster-auf-Temperatur"
+    window_open_duration:
+      name: "Fenster-auf-Dauer"
+    boost_duration:
+      name: "Boost-Dauer"
+    boost_valve:
+      name: "Boost-Ventilstellung"
+    send_settings_button:
+      name: "Einstellungen senden"
+    # Feste Werte (optional, Standard in Klammern):
+    # max_temperature (30.5), min_temperature (4.5), decalcification_day (0 = Samstag),
+    # decalcification_hour (12), max_valve (100), valve_offset (0)
     # Virtuelles Wandthermostat: schickt die Raumtemperatur des Sensors ans Thermostat
     virtual_wall_thermostat:
       address: 0x4D4201          # eigene, eindeutige Adresse
