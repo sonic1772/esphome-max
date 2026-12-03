@@ -165,6 +165,7 @@ class MaxRF : public Component,
   uint32_t address_{0x4D4158};
   uint8_t msg_cnt_{0};
   bool radio_ok_{false};
+  uint8_t chip_version_{0};
   HighFrequencyLoopRequester high_freq_;
 
   // Senden

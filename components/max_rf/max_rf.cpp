@@ -38,6 +38,7 @@ static const uint8_t CC_MARCSTATE = 0x35;
 static const uint8_t CC_RXBYTES = 0x3B;
 
 static const uint8_t CC_SRES = 0x30;
+static const uint8_t CC_SCAL = 0x33;
 static const uint8_t CC_SRX = 0x34;
 static const uint8_t CC_STX = 0x35;
 static const uint8_t CC_SIDLE = 0x36;
@@ -250,15 +251,22 @@ bool MaxRF::reset_radio_() {
   this->strobe_(CC_SRES);
   delay(5);
   uint8_t partnum = this->read_status_(CC_PARTNUM);
-  uint8_t version = this->read_status_(CC_VERSION);
-  ESP_LOGCONFIG(TAG, "CC1101: Teilenummer 0x%02X, Version 0x%02X", partnum, version);
-  return version == 0x14 || version == 0x04 || version == 0x07;
+  this->chip_version_ = this->read_status_(CC_VERSION);
+  ESP_LOGCONFIG(TAG, "CC1101: Teilenummer 0x%02X, Version 0x%02X", partnum, this->chip_version_);
+  return this->chip_version_ == 0x14 || this->chip_version_ == 0x04 || this->chip_version_ == 0x07;
 }
 
 void MaxRF::configure_radio_() {
   for (const auto &rv : MORITZ_CFG)
     this->write_reg_(rv[0], rv[1]);
   this->write_reg_(CC_PATABLE, PA_TABLE_VALUE);
+  // Frequenzsynthesizer einmal kalibrieren. MCSM0 = 0x28 kalibriert danach nur noch beim Wechsel
+  // RX/TX -> IDLE; ohne diesen ersten Durchlauf liegt die Frequenz daneben und es kommt nichts an.
+  this->strobe_(CC_SIDLE);
+  this->strobe_(CC_SCAL);
+  uint32_t start = millis();
+  while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 10) {
+  }
 }
 
 void MaxRF::enter_rx_() {
@@ -730,10 +738,12 @@ void MaxRF::loop() {
 void MaxRF::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "eQ-3 MAX!\n"
+                "  CC1101-Version: 0x%02X\n"
                 "  Zentralenadresse: %06" PRIX32 "\n"
                 "  Sendezeitbremse: %s\n"
                 "  Übersicht alle: %" PRIu32 " s",
-                this->address_, this->brake_enabled_ ? "an" : "AUS", this->summary_interval_ms_ / 1000);
+                this->chip_version_, this->address_, this->brake_enabled_ ? "an" : "AUS",
+                this->summary_interval_ms_ / 1000);
   LOG_PIN("  CS Pin: ", this->cs_);
   LOG_PIN("  GDO0 Pin: ", this->gdo0_pin_);
   if (this->is_failed())
@@ -976,6 +986,9 @@ void MaxRF::log_summary_() {
            "%.1f s Sendezeit in der letzten Stunde",
            this->packets_ok_, this->packets_short_, this->rx_errors_, (unsigned) this->devices_.size(),
            this->airtime_used_ms_() / 1000.0f);
+  if (this->radio_ok_)
+    ESP_LOGI(TAG, "  Funkchip-Status 0x%02X, GDO0 %s", this->read_status_(CC_MARCSTATE),
+             this->gdo0_pin_->digital_read() ? "high" : "low");
 #ifdef USE_TEXT_SENSOR
   if (this->queue_dropped_ > 0)
     ESP_LOGW(TAG, "  %" PRIu32 " Telegramme nicht an HA übertragen (Puffer voll)", this->queue_dropped_);
