@@ -939,11 +939,12 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
     have_info = parse_thermostat_info(payload, payload_len, info);
   else if (type == ACK && payload_len >= 4 && payload[0] == 0x01)
     have_info = parse_thermostat_info(payload + 1, payload_len - 1, info);
-  if (have_info) {
-    for (auto *l : this->device_listeners_) {
-      if (l->get_max_address() == src)
-        l->on_thermostat_info(info);
-    }
+  for (auto *l : this->device_listeners_) {
+    if (l->get_max_address() != src)
+      continue;
+    l->on_seen(rssi);
+    if (have_info)
+      l->on_thermostat_info(info);
   }
 
   // --- Ausgabe ---

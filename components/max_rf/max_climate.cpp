@@ -56,8 +56,15 @@ void MaxClimate::on_thermostat_info(const ThermostatInfo &info) {
     this->preset = climate::CLIMATE_PRESET_NONE;
   }
   this->target_temperature = info.target;
-  if (!std::isnan(info.measured))
+  if (!std::isnan(info.measured)) {
     this->current_temperature = info.measured;
+    if (this->temperature_sensor_ != nullptr)
+      this->temperature_sensor_->publish_state(info.measured);
+  }
+  if (this->valve_sensor_ != nullptr)
+    this->valve_sensor_->publish_state(info.valve);
+  if (this->battery_low_sensor_ != nullptr)
+    this->battery_low_sensor_->publish_state(info.battery_low);
   if (this->mode == climate::CLIMATE_MODE_OFF) {
     this->action = climate::CLIMATE_ACTION_OFF;
   } else {
@@ -66,6 +73,17 @@ void MaxClimate::on_thermostat_info(const ThermostatInfo &info) {
   ESP_LOGD(TAG, "%06" PRIX32 ": Modus %u, Ventil %u %%, Soll %.1f, Ist %.1f", this->address_, info.mode, info.valve,
            info.target, info.measured);
   this->publish_state();
+}
+
+void MaxClimate::on_seen(float rssi) {
+  if (this->rssi_sensor_ != nullptr)
+    this->rssi_sensor_->publish_state(rssi);
+}
+
+void MaxClimate::request_status() {
+  // WakeUp (0xF1) mit 0x3F wie FHEM: das Thermostat bleibt kurz wach und quittiert mit seinem Zustand
+  ESP_LOGI(TAG, "%06" PRIX32 ": Status abfragen", this->address_);
+  this->parent_->send(this->address_, WAKE_UP, {0x3F});
 }
 
 void MaxClimate::on_send_failed() {

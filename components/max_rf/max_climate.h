@@ -4,6 +4,9 @@
 
 #ifdef USE_CLIMATE
 #include "esphome/components/climate/climate.h"
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/button/button.h"
 
 namespace esphome::max_rf {
 
@@ -22,6 +25,15 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   uint32_t get_max_address() const override { return this->address_; }
   void on_thermostat_info(const ThermostatInfo &info) override;
   void on_send_failed() override;
+  void on_seen(float rssi) override;
+
+  void set_temperature_sensor(sensor::Sensor *s) { this->temperature_sensor_ = s; }
+  void set_valve_sensor(sensor::Sensor *s) { this->valve_sensor_ = s; }
+  void set_rssi_sensor(sensor::Sensor *s) { this->rssi_sensor_ = s; }
+  void set_battery_low_sensor(binary_sensor::BinarySensor *s) { this->battery_low_sensor_ = s; }
+
+  // Weckt das Thermostat; es antwortet mit Modus, Ventil, Soll und Batterie
+  void request_status();
 
  protected:
   climate::ClimateTraits traits() override;
@@ -31,6 +43,20 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   MaxRF *parent_{nullptr};
   uint32_t address_{0};
   float last_off_target_{20.0f};
+  sensor::Sensor *temperature_sensor_{nullptr};
+  sensor::Sensor *valve_sensor_{nullptr};
+  sensor::Sensor *rssi_sensor_{nullptr};
+  binary_sensor::BinarySensor *battery_low_sensor_{nullptr};
+};
+
+// Taste „Status abfragen“
+class MaxStatusButton : public button::Button {
+ public:
+  void set_climate(MaxClimate *c) { this->climate_ = c; }
+
+ protected:
+  void press_action() override { this->climate_->request_status(); }
+  MaxClimate *climate_{nullptr};
 };
 
 }  // namespace esphome::max_rf

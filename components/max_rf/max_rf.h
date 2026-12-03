@@ -60,6 +60,7 @@ class MaxDeviceListener {
   virtual uint32_t get_max_address() const = 0;
   virtual void on_thermostat_info(const ThermostatInfo &info) = 0;
   virtual void on_send_failed() {}
+  virtual void on_seen(float rssi) {}
 };
 
 // Ein Gerät, das wir gehört haben (nur für die Übersicht im Log)

@@ -5,6 +5,15 @@
 esphome:
   name: max-funk
   friendly_name: MAX Funk
+  # Jedes Thermostat als eigenes Gerät in HA (mit eigenem Bereich)
+  areas:
+    - id: kueche
+      name: Küche
+  devices:
+    - id: hk_kueche
+      name: "Heizkörper Küche"
+      area_id: kueche
+      relation: via        # über diese Funkbrücke angebunden
 
 esp32:
   board: esp32dev
@@ -68,5 +77,17 @@ button:
 # Pro angelerntem Heizkörperthermostat ein Eintrag (Adresse aus dem Log beim Anlernen)
 climate:
   - platform: max_rf
-    name: "Heizkörper Küche"
+    device_id: hk_kueche
+    name: None              # Thermostat heißt wie das Gerät
     address: 0x08FD79
+    # optionale Entitäten – landen automatisch beim selben Gerät
+    temperature:
+      name: "Temperatur"
+    valve:
+      name: "Ventil"
+    rssi:
+      name: "Empfang"
+    battery_low:
+      name: "Batterie"
+    status_button:
+      name: "Status abfragen"
