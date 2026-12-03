@@ -919,6 +919,15 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
       if (m.dst == src && m.msg_cnt == msg_cnt)
         this->tx_acked_ = true;
     }
+  } else if (for_us && type == TIME_INFORMATION && payload_len == 0) {
+    // Das Gerät fragt nach der Uhrzeit (z. B. direkt nach dem Anlernen) – mit der Uhrzeit antworten
+    auto ti = this->time_information_payload_();
+    if (!ti.empty()) {
+      this->tx_hold_until_ = millis() + 100;
+      this->send(src, TIME_INFORMATION, ti, false, true);
+    } else {
+      this->send_ack_(src, msg_cnt);
+    }
   } else if (for_us && type != PAIR_PING) {
     this->send_ack_(src, msg_cnt);
   }

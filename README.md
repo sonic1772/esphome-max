@@ -9,7 +9,7 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 | Stufe | Inhalt | Status |
 |---|---|---|
 | 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, getestet** |
-| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **in Arbeit, ungetestet** |
+| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **funktioniert (erster Test 03.12.2026)** |
 | 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | geplant |
 | 4 | Fensterkontakte (echt/virtuell), Batterie, Ventilstellung, Wochenprogramme | geplant |
 | 5 | Optional: Begleit-Integration (HACS) mit eigener Seitenleisten-Seite – Geräte nach Bereichen, Anlernen, Sensoren per Auswahl verknüpfen. Bis dahin Bedienung über Dashboard + ESPHome-Aktionen | später |
