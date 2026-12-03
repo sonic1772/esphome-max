@@ -116,9 +116,17 @@ const char *MaxRF::device_type_name(uint8_t type) {
 void MaxRF::setup() { this->last_summary_ms_ = millis(); }
 
 void MaxRF::loop() {
+  uint32_t now = millis();
+#ifdef USE_TEXT_SENSOR
+  if (this->queue_count_ > 0 && now - this->last_publish_ms_ >= 250) {
+    this->last_publish_ms_ = now;
+    this->last_message_sensor_->publish_state(this->queue_[this->queue_head_]);
+    this->queue_head_ = (this->queue_head_ + 1) % QUEUE_SIZE;
+    this->queue_count_--;
+  }
+#endif
   if (this->summary_interval_ms_ == 0)
     return;
-  uint32_t now = millis();
   if (now - this->last_summary_ms_ >= this->summary_interval_ms_) {
     this->last_summary_ms_ = now;
     this->log_summary_();
@@ -304,10 +312,16 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
   if (this->last_message_sensor_ != nullptr) {
     // Laufende Nummer vorne, damit auch zwei gleiche Telegramme hintereinander im HA-Verlauf landen.
     // HA erlaubt höchstens 255 Zeichen pro Zustand.
-    char line[256];
-    snprintf(line, sizeof(line), "#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src,
+    if (this->queue_count_ >= QUEUE_SIZE) {
+      // Puffer voll: ältestes Telegramm verwerfen
+      this->queue_head_ = (this->queue_head_ + 1) % QUEUE_SIZE;
+      this->queue_count_--;
+      this->queue_dropped_++;
+    }
+    char *line = this->queue_[(this->queue_head_ + this->queue_count_) % QUEUE_SIZE];
+    this->queue_count_++;
+    snprintf(line, 256, "#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src,
              dst, type_name(type), rssi, decoded[0] ? " | " : "", decoded, raw);
-    this->last_message_sensor_->publish_state(line);
   }
 #endif
 
@@ -319,6 +333,10 @@ void MaxRF::log_summary_() {
   uint32_t now = millis();
   ESP_LOGI(TAG, "Übersicht: %" PRIu32 " Telegramme, %" PRIu32 " zu kurz, %u Absender gehört", this->packets_ok_,
            this->packets_short_, (unsigned) this->devices_.size());
+#ifdef USE_TEXT_SENSOR
+  if (this->queue_dropped_ > 0)
+    ESP_LOGW(TAG, "  %" PRIu32 " Telegramme nicht an HA übertragen (Puffer voll)", this->queue_dropped_);
+#endif
   for (const auto &d : this->devices_) {
     ESP_LOGI(TAG, "  %06" PRIX32 "  %-22s %5" PRIu32 " Tel.  zuletzt vor %4" PRIu32 " s (%s), RSSI %.0f dBm%s%s",
              d.address, device_type_name(d.device_type), d.count, (now - d.last_seen_ms) / 1000,

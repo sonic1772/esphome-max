@@ -81,6 +81,15 @@ class MaxRF : public Component, public cc1101::CC1101Listener {
   Trigger<uint32_t, uint32_t, uint8_t, std::vector<uint8_t>, float> message_trigger_;
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *last_message_sensor_{nullptr};
+  // ESPHome bündelt schnelle Zustandswechsel und schickt dann nur den letzten an HA.
+  // Telegramme, die direkt hintereinander kommen (Befehl + Ack), würden so verloren gehen.
+  // Deshalb puffern und höchstens alle 250 ms einen Zustand veröffentlichen.
+  static const uint8_t QUEUE_SIZE = 16;
+  char queue_[QUEUE_SIZE][256];
+  uint8_t queue_head_{0};
+  uint8_t queue_count_{0};
+  uint32_t last_publish_ms_{0};
+  uint32_t queue_dropped_{0};
 #endif
 };
 
