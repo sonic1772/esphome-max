@@ -1,0 +1,59 @@
+# eQ-3 MAX! mithören – Stufe 1
+# ESP32 (klassisch, z. B. ESP32-WROOM-32) + CC1101 868 MHz
+# Verkabelung wie bei der Elero-Brücke:
+#   VCC→3V3 (nicht 5V), GND→GND, CSN→GPIO5, SCK→GPIO18, MOSI→GPIO23, MISO→GPIO19, GDO0→GPIO26
+
+esphome:
+  name: max-funk
+  friendly_name: MAX Funk
+
+esp32:
+  board: esp32dev
+
+logger:
+  level: DEBUG   # INFO reicht, wenn die Rohdaten nicht gebraucht werden
+
+api:
+  encryption:
+    key: !secret max_funk_api_key
+
+ota:
+  - platform: esphome
+    password: !secret max_funk_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://sonic1772/esphome-max@main
+    components: [max_rf]
+    refresh: 0s   # holt bei jedem Installieren den neuesten Stand; später entfernen
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+  miso_pin: GPIO19
+
+# Funkeinstellungen wie in culfw (rf_moritz) für MAX!
+cc1101:
+  id: max_radio
+  cs_pin: GPIO5
+  gdo0_pin: GPIO26
+  frequency: 868.3MHz
+  modulation_type: 2-FSK
+  symbol_rate: 9992
+  fsk_deviation: 19kHz
+  filter_bandwidth: 101kHz
+  sync_mode: 30/32
+  sync1: 0xC6
+  sync0: 0x26
+  num_preamble: 2        # 4 Bytes Präambel
+  packet_mode: true
+  packet_length: 0       # 0 = variable Länge (erstes Byte = Länge)
+  crc_enable: true
+  whitening: true
+
+max_rf:
+  cc1101_id: max_radio
+  summary_interval: 10min
