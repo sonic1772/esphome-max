@@ -241,8 +241,8 @@ void MaxRF::read_burst_(uint8_t reg, uint8_t *data, size_t len) {
 }
 
 bool MaxRF::reset_radio_() {
-  this->disable();
-  delayMicroseconds(10);
+  // Hinweis: disable() darf nie ohne vorheriges enable() aufgerufen werden – unter ESP-IDF
+  // gibt der SPI-Treiber sonst einen Bus frei, den er nie belegt hat, und bricht ab (Abort).
   this->enable();
   delayMicroseconds(10);
   this->disable();
