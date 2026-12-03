@@ -2,11 +2,18 @@
 
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
-#include "esphome/components/cc1101/cc1101.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
+#include "esphome/components/spi/spi.h"
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
 
+#include <cmath>
+#include <deque>
 #include <vector>
 
 namespace esphome::max_rf {
@@ -37,6 +44,24 @@ enum MaxMsgType : uint8_t {
   WAKE_UP = 0xF1,
 };
 
+// Zustand eines Heizkörperthermostats, wie er in ThermostatState und im Ack steckt
+struct ThermostatInfo {
+  uint8_t mode;     // 0 auto, 1 manuell, 2 temporär, 3 boost
+  uint8_t valve;    // Ventilstellung in %
+  float target;     // Solltemperatur
+  float measured;   // Ist-Temperatur, NAN wenn nicht enthalten
+  bool battery_low;
+  bool locked;
+};
+
+// Für Geräte-Entitäten (z. B. climate), die Telegramme ihres Thermostats auswerten
+class MaxDeviceListener {
+ public:
+  virtual uint32_t get_max_address() const = 0;
+  virtual void on_thermostat_info(const ThermostatInfo &info) = 0;
+  virtual void on_send_failed() {}
+};
+
 // Ein Gerät, das wir gehört haben (nur für die Übersicht im Log)
 struct SeenDevice {
   uint32_t address;
@@ -48,41 +73,137 @@ struct SeenDevice {
   char serial[11];
 };
 
-class MaxRF : public Component, public cc1101::CC1101Listener {
+// Ein Telegramm in der Sendewarteschlange
+struct TxMessage {
+  uint32_t dst;
+  uint8_t type;
+  uint8_t flags;
+  uint8_t group;
+  std::vector<uint8_t> payload;
+  bool long_preamble;  // 1 s Präambel, um schlafende Thermostate zu wecken
+  bool needs_ack;
+  uint8_t retries_left;
+  uint8_t msg_cnt;
+};
+
+class MaxRF : public Component,
+              public spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARITY_LOW, spi::CLOCK_PHASE_LEADING,
+                                    spi::DATA_RATE_4MHZ> {
  public:
   void setup() override;
   void loop() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
-  void on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) override;
-
+  void set_gdo0_pin(InternalGPIOPin *pin) { this->gdo0_pin_ = pin; }
+  void set_address(uint32_t address) { this->address_ = address; }
+  uint32_t get_address() const { return this->address_; }
   void set_summary_interval(uint32_t ms) { this->summary_interval_ms_ = ms; }
-#ifdef USE_TEXT_SENSOR
-  void set_last_message_text_sensor(text_sensor::TextSensor *s) { this->last_message_sensor_ = s; }
-#endif
   Trigger<uint32_t, uint32_t, uint8_t, std::vector<uint8_t>, float> *get_message_trigger() {
     return &this->message_trigger_;
   }
+#ifdef USE_TEXT_SENSOR
+  void set_last_message_text_sensor(text_sensor::TextSensor *s) { this->last_message_sensor_ = s; }
+#endif
+#ifdef USE_SENSOR
+  void set_airtime_sensor(sensor::Sensor *s) { this->airtime_sensor_ = s; }
+#endif
+
+  // --- Senden ---
+  // Reiht ein Telegramm in die Warteschlange ein. long_preamble = Thermostat erst wecken (1 s).
+  bool send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload, bool long_preamble = true,
+            bool needs_ack = true, uint8_t flags = 0x00, uint8_t group = 0x00);
+  void register_device(MaxDeviceListener *dev) { this->device_listeners_.push_back(dev); }
+
+  // --- Sendezeitbremse (1 % = 36 s pro Stunde) ---
+  // Schaltet sich nie von selbst um – nur über den Schalter in HA.
+  void set_brake_enabled(bool enabled);
+  bool is_brake_enabled() const { return this->brake_enabled_; }
+  float get_airtime_last_hour_s() { return this->airtime_used_ms_() / 1000.0f; }
+
+  // --- Anlernen ---
+  void start_pairing(uint32_t duration_ms = 60000);
 
   static const char *type_name(uint8_t type);
   static const char *device_type_name(uint8_t type);
+  // p zeigt auf das Byte mit den Status-Bits (bei ThermostatState Byte 0, beim Ack Byte 1)
+  static bool parse_thermostat_info(const uint8_t *p, size_t len, ThermostatInfo &out);
 
  protected:
+  // Funkchip (CC1101, Einstellungen wie culfw rf_moritz)
+  bool reset_radio_();
+  void configure_radio_();
+  uint8_t strobe_(uint8_t cmd);
+  void write_reg_(uint8_t reg, uint8_t value);
+  void write_burst_(uint8_t reg, const uint8_t *data, size_t len);
+  uint8_t read_reg_(uint8_t reg);
+  uint8_t read_status_(uint8_t reg);
+  void read_burst_(uint8_t reg, uint8_t *data, size_t len);
+  void enter_rx_();
+  void check_rx_();
+  bool transmit_short_(const uint8_t *frame, size_t len);
+
+  // Protokoll
+  void handle_packet_(const uint8_t *d, size_t len, float rssi);
+  void send_ack_(uint32_t dst, uint8_t msg_cnt);
+  void send_pair_pong_(uint32_t dst, uint8_t msg_cnt);
+  std::vector<uint8_t> time_information_payload_();
+  size_t build_frame_(const TxMessage &m, uint8_t *out);
+  void process_tx_();
+  void finish_tx_(bool success);
+  static uint32_t airtime_ms_(size_t frame_len, bool long_preamble);
+  void account_airtime_(uint32_t ms);
+  void roll_airtime_buckets_();
+  uint32_t airtime_used_ms_();
+
+  // Mithören / Ausgabe
   void decode_payload_(uint8_t type, const uint8_t *p, size_t len, char *out, size_t out_size);
   SeenDevice *remember_(uint32_t address);
   void log_summary_();
 
+  InternalGPIOPin *gdo0_pin_{nullptr};
+  uint32_t address_{0x4D4158};
+  uint8_t msg_cnt_{0};
+  bool radio_ok_{false};
+  HighFrequencyLoopRequester high_freq_;
+
+  // Senden
+  enum class TxState : uint8_t { IDLE, PREAMBLE, SENDING, WAIT_ACK, PAUSE };
+  TxState tx_state_{TxState::IDLE};
+  std::deque<TxMessage> tx_queue_;
+  uint32_t tx_state_since_{0};
+  uint32_t tx_frame_airtime_{0};
+  bool tx_acked_{false};
+  uint32_t brake_blocked_log_ms_{0};
+  uint32_t tx_hold_until_{0};
+  uint32_t rx_check_ms_{0};
+
+  // Sendezeit: 60 Eimer à 1 Minute
+  uint32_t airtime_buckets_[60]{};
+  uint32_t airtime_minute_{0};
+  bool brake_enabled_{true};
+  uint32_t brake_warn_ms_{0};
+
+  // Anlernen
+  uint32_t pairing_until_{0};
+  bool pairing_active_{false};
+
+  std::vector<MaxDeviceListener *> device_listeners_;
   std::vector<SeenDevice> devices_;
   uint32_t summary_interval_ms_{600000};
   uint32_t last_summary_ms_{0};
   uint32_t packets_ok_{0};
   uint32_t packets_short_{0};
+  uint32_t rx_errors_{0};
   Trigger<uint32_t, uint32_t, uint8_t, std::vector<uint8_t>, float> message_trigger_;
+#ifdef USE_SENSOR
+  sensor::Sensor *airtime_sensor_{nullptr};
+  uint32_t airtime_sensor_ms_{0};
+#endif
 #ifdef USE_TEXT_SENSOR
+  void queue_line_(const char *fmt, ...);
   text_sensor::TextSensor *last_message_sensor_{nullptr};
   // ESPHome bündelt schnelle Zustandswechsel und schickt dann nur den letzten an HA.
-  // Telegramme, die direkt hintereinander kommen (Befehl + Ack), würden so verloren gehen.
   // Deshalb puffern und höchstens alle 250 ms einen Zustand veröffentlichen.
   static const uint8_t QUEUE_SIZE = 16;
   char queue_[QUEUE_SIZE][256];

@@ -8,13 +8,28 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 
 | Stufe | Inhalt | Status |
 |---|---|---|
-| 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, ungetestet** |
-| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | geplant |
+| 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, getestet** |
+| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **in Arbeit, ungetestet** |
 | 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | geplant |
 | 4 | Fensterkontakte (echt/virtuell), Batterie, Ventilstellung, Wochenprogramme | geplant |
 | 5 | Optional: Begleit-Integration (HACS) mit eigener Seitenleisten-Seite – Geräte nach Bereichen, Anlernen, Sensoren per Auswahl verknüpfen. Bis dahin Bedienung über Dashboard + ESPHome-Aktionen | später |
 
-Stufe 1 sendet **nichts**. Sie kann parallel zu eq3_max, FHEM oder einem Cube laufen.
+Seit Stufe 2 bringt die Komponente einen eigenen CC1101-Treiber mit (Registerwerte wie culfw `rf_moritz`). Der `cc1101:`-Block der offiziellen ESPHome-Komponente wird nicht mehr gebraucht – die Pins stehen direkt unter `max_rf:`. Grund: Für schlafende Thermostate braucht es eine 1 s lange Präambel („Weckruf“), das kann die offizielle Komponente nicht.
+
+Gesendet wird nur, wenn du es auslöst (Anlernen, Bedienung einer `climate`-Entität) oder wenn ein Gerät direkt an die eigene Zentralenadresse sendet (dann geht eine Quittung raus). Mit einer eigenen Adresse läuft der ESP problemlos parallel zu eq3_max, FHEM oder einem Cube.
+
+### Sendezeitbremse
+
+Im 868-MHz-Band darf jeder Sender höchstens 1 % der Zeit senden (36 s pro Stunde). Die Bremse hält das ein; ein Weckruf kostet rund 1 s. Der Schalter „Sendezeitbremse“ lässt sich zum Testen ausschalten – er schaltet sich **nie von selbst** wieder ein, auch nicht nach einem Neustart. Ist sie aus, warnt das Log alle 10 Minuten, und der Sensor „Sendezeit letzte Stunde“ zeigt den Verbrauch weiter an. Ohne Bremse bist du selbst für die Einhaltung verantwortlich.
+
+### Anlernen
+
+1. Thermostat auf Werkseinstellungen zurücksetzen, falls es an einer anderen Zentrale angelernt war (Anleitung des Thermostats).
+2. In HA „Anlernen starten“ drücken – das Fenster ist 60 s offen.
+3. Am Thermostat Boost ca. 3 s halten, bis der Countdown läuft.
+4. Im Log erscheint `Anlernen: PairPong an XXXXXX gesendet`. Diese Adresse als `climate`-Eintrag in die YAML schreiben.
+
+Ein MAX!-Gerät kennt nur **eine** Zentrale. Was am ESP angelernt ist, gehört nicht mehr zu eq3_max/FHEM/Cube.
 
 ## Hardware
 

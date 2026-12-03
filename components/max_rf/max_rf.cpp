@@ -4,17 +4,87 @@
 #include "esphome/core/log.h"
 
 #include <cinttypes>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 namespace esphome::max_rf {
 
 static const char *const TAG = "max_rf";
 
-// Aufbau eines MAX!-Telegramms (das Längenbyte hat der CC1101 schon entfernt):
+// Aufbau eines MAX!-Telegramms (ohne Längenbyte):
 //   [0] Nachrichtenzähler  [1] Flags  [2] Typ  [3..5] Absender  [6..8] Empfänger  [9] Gruppe  [10..] Nutzdaten
 static const size_t HEADER_LEN = 10;
 static const size_t MAX_DEVICES = 32;
+static const size_t TX_QUEUE_MAX = 16;
+
+// 1 % Sendezeit im 868-MHz-Band = 36 s pro Stunde
+static const uint32_t AIRTIME_LIMIT_MS = 36000;
+static const uint32_t LONG_PREAMBLE_MS = 1000;
+static const uint32_t ACK_TIMEOUT_MS = 1000;
+static const uint8_t TX_RETRIES = 2;
+// Pause, bevor wir auf ein Telegramm antworten (Ack/PairPong) – das Gerät muss erst auf Empfang umschalten
+static const uint32_t REPLY_DELAY_MS = 15;
+
+// --- CC1101 ---
+static const uint8_t CC_IOCFG2 = 0x00;
+static const uint8_t CC_IOCFG0 = 0x02;
+static const uint8_t CC_PATABLE = 0x3E;
+static const uint8_t CC_FIFO = 0x3F;
+static const uint8_t CC_PARTNUM = 0x30;
+static const uint8_t CC_VERSION = 0x31;
+static const uint8_t CC_MARCSTATE = 0x35;
+static const uint8_t CC_RXBYTES = 0x3B;
+
+static const uint8_t CC_SRES = 0x30;
+static const uint8_t CC_SRX = 0x34;
+static const uint8_t CC_STX = 0x35;
+static const uint8_t CC_SIDLE = 0x36;
+static const uint8_t CC_SFRX = 0x3A;
+static const uint8_t CC_SFTX = 0x3B;
+
+static const uint8_t MARC_IDLE = 0x01;
+static const uint8_t MARC_RX = 0x0D;
+static const uint8_t MARC_RXFIFO_OVERFLOW = 0x11;
+static const uint8_t MARC_TX = 0x13;
+static const uint8_t MARC_TX_END = 0x14;
+static const uint8_t MARC_RXTX_SWITCH = 0x15;
+static const uint8_t MARC_TXFIFO_UNDERFLOW = 0x16;
+
+// Registerwerte aus culfw (rf_moritz.c), 868,3 MHz, 2-FSK, 10 kBaud, Sync 0xC626.
+// Abweichung: GDO0 = 0x07 (Paket mit gültiger CRC empfangen), GDO2 ungenutzt.
+static const uint8_t MORITZ_CFG[][2] = {
+    {0x00, 0x2E},  // IOCFG2   GDO2 hochohmig
+    {0x02, 0x07},  // IOCFG0   GDO0: Paket mit CRC OK im FIFO
+    {0x04, 0xC6},  // SYNC1
+    {0x05, 0x26},  // SYNC0
+    {0x0B, 0x06},  // FSCTRL1
+    {0x10, 0xC8},  // MDMCFG4  101 kHz Bandbreite
+    {0x11, 0x93},  // MDMCFG3  9992 Baud
+    {0x12, 0x03},  // MDMCFG2  2-FSK, 30/32 Sync-Bits
+    {0x13, 0x22},  // MDMCFG1  4 Bytes Präambel
+    {0x15, 0x34},  // DEVIATN  19 kHz
+    {0x17, 0x3F},  // MCSM1    nach RX/TX zurück in RX
+    {0x18, 0x28},  // MCSM0
+    {0x19, 0x16},  // FOCCFG
+    {0x1B, 0x43},  // AGCCTRL2
+    {0x21, 0x56},  // FREND1
+    {0x25, 0x00},  // FSCAL1
+    {0x26, 0x11},  // FSCAL0
+    {0x0D, 0x21},  // FREQ2    868,3 MHz
+    {0x0E, 0x65},  // FREQ1
+    {0x0F, 0x6A},  // FREQ0
+    {0x07, 0x0C},  // PKTCTRL1 CRC-Autoflush, Statusbytes anhängen
+    {0x08, 0x45},  // PKTCTRL0 Whitening, CRC, variable Länge
+    {0x16, 0x07},  // MCSM2
+    {0x20, 0xF8},  // WORCTRL
+    {0x22, 0x10},  // FREND0
+    {0x29, 0x59},  // FSTEST
+    {0x2C, 0x81},  // TEST2
+    {0x2D, 0x35},  // TEST1
+};
+static const uint8_t PA_TABLE_VALUE = 0xC3;  // wie culfw, etwa +10 dBm
 
 static void to_hex(const uint8_t *data, size_t len, char *out, size_t out_size) {
   static const char HEX[] = "0123456789ABCDEF";
@@ -113,10 +183,536 @@ const char *MaxRF::device_type_name(uint8_t type) {
   }
 }
 
-void MaxRF::setup() { this->last_summary_ms_ = millis(); }
+
+// ================================================================== Funkchip
+
+uint8_t MaxRF::strobe_(uint8_t cmd) {
+  this->enable();
+  uint8_t status = this->transfer_byte(cmd);
+  this->disable();
+  return status;
+}
+
+void MaxRF::write_reg_(uint8_t reg, uint8_t value) {
+  this->enable();
+  this->transfer_byte(reg);
+  this->transfer_byte(value);
+  this->disable();
+}
+
+void MaxRF::write_burst_(uint8_t reg, const uint8_t *data, size_t len) {
+  this->enable();
+  this->transfer_byte(reg | 0x40);
+  for (size_t i = 0; i < len; i++)
+    this->transfer_byte(data[i]);
+  this->disable();
+}
+
+uint8_t MaxRF::read_reg_(uint8_t reg) {
+  this->enable();
+  this->transfer_byte(reg | 0x80);
+  uint8_t v = this->transfer_byte(0);
+  this->disable();
+  return v;
+}
+
+uint8_t MaxRF::read_status_(uint8_t reg) {
+  // Statusregister brauchen das Burst-Bit. Laut Errata zweimal gleich lesen.
+  uint8_t a, b;
+  do {
+    this->enable();
+    this->transfer_byte(reg | 0xC0);
+    a = this->transfer_byte(0);
+    this->disable();
+    this->enable();
+    this->transfer_byte(reg | 0xC0);
+    b = this->transfer_byte(0);
+    this->disable();
+  } while (a != b);
+  return a;
+}
+
+void MaxRF::read_burst_(uint8_t reg, uint8_t *data, size_t len) {
+  this->enable();
+  this->transfer_byte(reg | 0xC0);
+  for (size_t i = 0; i < len; i++)
+    data[i] = this->transfer_byte(0);
+  this->disable();
+}
+
+bool MaxRF::reset_radio_() {
+  this->disable();
+  delayMicroseconds(10);
+  this->enable();
+  delayMicroseconds(10);
+  this->disable();
+  delayMicroseconds(50);
+  this->strobe_(CC_SRES);
+  delay(5);
+  uint8_t partnum = this->read_status_(CC_PARTNUM);
+  uint8_t version = this->read_status_(CC_VERSION);
+  ESP_LOGCONFIG(TAG, "CC1101: Teilenummer 0x%02X, Version 0x%02X", partnum, version);
+  return version == 0x14 || version == 0x04 || version == 0x07;
+}
+
+void MaxRF::configure_radio_() {
+  for (const auto &rv : MORITZ_CFG)
+    this->write_reg_(rv[0], rv[1]);
+  this->write_reg_(CC_PATABLE, PA_TABLE_VALUE);
+}
+
+void MaxRF::enter_rx_() {
+  this->strobe_(CC_SIDLE);
+  uint32_t start = millis();
+  while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 5) {
+  }
+  this->strobe_(CC_SFRX);
+  this->strobe_(CC_SRX);
+}
+
+void MaxRF::check_rx_() {
+  // Normalfall: nur den GDO0-Pin ansehen. Den Chip-Zustand nur alle 100 ms prüfen.
+  bool pkt = this->gdo0_pin_->digital_read();
+  uint32_t now = millis();
+  if (!pkt && now - this->rx_check_ms_ < 100)
+    return;
+  this->rx_check_ms_ = now;
+  uint8_t marc = this->read_status_(CC_MARCSTATE);
+  if (marc == MARC_RXFIFO_OVERFLOW) {
+    this->rx_errors_++;
+    this->enter_rx_();
+    return;
+  }
+  if (marc != MARC_RX && marc != MARC_IDLE) {
+    // Kalibrierung o. ä. läuft gerade
+    return;
+  }
+  if (marc == MARC_IDLE) {
+    this->strobe_(CC_SRX);
+    return;
+  }
+  if (!pkt)
+    return;
+
+  uint8_t rxbytes = this->read_status_(CC_RXBYTES);
+  if (rxbytes & 0x80) {
+    this->rx_errors_++;
+    this->enter_rx_();
+    return;
+  }
+  uint8_t avail = rxbytes & 0x7F;
+  if (avail < 3)
+    return;
+  uint8_t len = this->read_reg_(CC_FIFO);
+  if (len < HEADER_LEN || len > 60 || len + 2 > avail - 1) {
+    // ungültig oder unvollständig – verwerfen
+    this->packets_short_++;
+    this->enter_rx_();
+    return;
+  }
+  uint8_t buf[64];
+  this->read_burst_(CC_FIFO, buf, len + 2);
+  uint8_t rssi_raw = buf[len];
+  float rssi = rssi_raw >= 128 ? (int(rssi_raw) - 256) / 2.0f - 74.0f : rssi_raw / 2.0f - 74.0f;
+  bool crc_ok = buf[len + 1] & 0x80;
+  if (!crc_ok) {
+    this->rx_errors_++;
+    return;
+  }
+  this->handle_packet_(buf, len, rssi);
+}
+
+bool MaxRF::transmit_short_(const uint8_t *frame, size_t len) {
+  this->strobe_(CC_SIDLE);
+  uint32_t start = millis();
+  while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 5) {
+  }
+  this->strobe_(CC_SFTX);
+  this->write_burst_(CC_FIFO, frame, len);
+  this->strobe_(CC_STX);
+  // Erst warten, bis der Chip wirklich sendet, dann bis er fertig ist (danach geht er von selbst in RX)
+  start = millis();
+  bool started = false;
+  bool ok = false;
+  while (millis() - start < 200) {
+    uint8_t m = this->read_status_(CC_MARCSTATE);
+    if (m == MARC_TXFIFO_UNDERFLOW)
+      break;
+    if (m == MARC_TX || m == MARC_TX_END || m == MARC_RXTX_SWITCH) {
+      started = true;
+    } else if (started && (m == MARC_RX || m == MARC_IDLE)) {
+      ok = true;
+      break;
+    } else if (!started && millis() - start > 10) {
+      break;  // TX nicht erreicht
+    }
+    delayMicroseconds(100);
+  }
+  if (!ok)
+    ESP_LOGW(TAG, "Kurzes Telegramm nicht gesendet (TX %s)", started ? "abgebrochen" : "nicht erreicht");
+  this->enter_rx_();
+  this->account_airtime_(airtime_ms_(len, false));
+  return ok;
+}
+
+// ================================================================== Sendezeit
+
+uint32_t MaxRF::airtime_ms_(size_t frame_len, bool long_preamble) {
+  // 4 Bytes Präambel + 4 Bytes Sync + Rahmen (mit Längenbyte) + 2 Bytes CRC, 10 kBit/s = 0,8 ms pro Byte
+  uint32_t bytes = 4 + 4 + frame_len + 2;
+  uint32_t ms = (bytes * 8 + 9) / 10;
+  if (long_preamble)
+    ms += LONG_PREAMBLE_MS;
+  return ms;
+}
+
+void MaxRF::roll_airtime_buckets_() {
+  uint32_t minute = millis() / 60000;
+  if (minute == this->airtime_minute_)
+    return;
+  uint32_t steps = minute - this->airtime_minute_;
+  if (steps > 60)
+    steps = 60;
+  for (uint32_t i = 1; i <= steps; i++)
+    this->airtime_buckets_[(this->airtime_minute_ + i) % 60] = 0;
+  this->airtime_minute_ = minute;
+}
+
+void MaxRF::account_airtime_(uint32_t ms) {
+  this->roll_airtime_buckets_();
+  this->airtime_buckets_[this->airtime_minute_ % 60] += ms;
+}
+
+uint32_t MaxRF::airtime_used_ms_() {
+  this->roll_airtime_buckets_();
+  uint32_t sum = 0;
+  for (uint32_t b : this->airtime_buckets_)
+    sum += b;
+  return sum;
+}
+
+void MaxRF::set_brake_enabled(bool enabled) {
+  if (enabled == this->brake_enabled_)
+    return;
+  this->brake_enabled_ = enabled;
+  if (enabled) {
+    ESP_LOGI(TAG, "Sendezeitbremse eingeschaltet (max. 36 s pro Stunde)");
+  } else {
+    ESP_LOGW(TAG, "Sendezeitbremse AUS – die 1-%%-Grenze wird nicht mehr eingehalten. Nur kurz zum Testen!");
+  }
+  this->brake_warn_ms_ = millis();
+}
+
+// ================================================================== Senden
+
+bool MaxRF::send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload, bool long_preamble, bool needs_ack,
+                 uint8_t flags, uint8_t group) {
+  if (!this->radio_ok_) {
+    ESP_LOGW(TAG, "Funkchip nicht bereit – %s an %06" PRIX32 " verworfen", type_name(type), dst);
+    return false;
+  }
+  if (this->tx_queue_.size() >= TX_QUEUE_MAX) {
+    ESP_LOGW(TAG, "Sendewarteschlange voll – %s an %06" PRIX32 " verworfen", type_name(type), dst);
+    return false;
+  }
+  TxMessage m;
+  m.dst = dst;
+  m.type = type;
+  m.flags = flags;
+  m.group = group;
+  m.payload = payload;
+  m.long_preamble = long_preamble;
+  m.needs_ack = needs_ack;
+  m.retries_left = needs_ack ? TX_RETRIES : 0;
+  m.msg_cnt = this->msg_cnt_++;
+  this->tx_queue_.push_back(m);
+  return true;
+}
+
+size_t MaxRF::build_frame_(const TxMessage &m, uint8_t *out) {
+  size_t n = 0;
+  out[n++] = HEADER_LEN + m.payload.size();
+  out[n++] = m.msg_cnt;
+  out[n++] = m.flags;
+  out[n++] = m.type;
+  out[n++] = (this->address_ >> 16) & 0xFF;
+  out[n++] = (this->address_ >> 8) & 0xFF;
+  out[n++] = this->address_ & 0xFF;
+  out[n++] = (m.dst >> 16) & 0xFF;
+  out[n++] = (m.dst >> 8) & 0xFF;
+  out[n++] = m.dst & 0xFF;
+  out[n++] = m.group;
+  for (uint8_t b : m.payload)
+    out[n++] = b;
+  return n;
+}
+
+void MaxRF::send_ack_(uint32_t dst, uint8_t msg_cnt) {
+  uint8_t f[12] = {11,
+                   msg_cnt,
+                   0x02,
+                   ACK,
+                   uint8_t(this->address_ >> 16),
+                   uint8_t(this->address_ >> 8),
+                   uint8_t(this->address_),
+                   uint8_t(dst >> 16),
+                   uint8_t(dst >> 8),
+                   uint8_t(dst),
+                   0x00,
+                   0x01};
+  delay(REPLY_DELAY_MS);
+  this->transmit_short_(f, sizeof(f));
+  ESP_LOGD(TAG, "Ack an %06" PRIX32 " gesendet", dst);
+}
+
+void MaxRF::send_pair_pong_(uint32_t dst, uint8_t msg_cnt) {
+  uint8_t f[12] = {11,
+                   msg_cnt,
+                   0x00,
+                   PAIR_PONG,
+                   uint8_t(this->address_ >> 16),
+                   uint8_t(this->address_ >> 8),
+                   uint8_t(this->address_),
+                   uint8_t(dst >> 16),
+                   uint8_t(dst >> 8),
+                   uint8_t(dst),
+                   0x00,
+                   0x00};
+  delay(REPLY_DELAY_MS);
+  this->transmit_short_(f, sizeof(f));
+}
+
+std::vector<uint8_t> MaxRF::time_information_payload_() {
+  // Kodierung wie FHEM CUL_MAX: Jahr-2000, Tag, Stunde, Minute|Monat(Bit 2-3), Sekunde|Monat(Bit 0-1)
+  time_t now = ::time(nullptr);
+  struct tm t;
+  localtime_r(&now, &t);
+  if (t.tm_year + 1900 < 2024)
+    return {};
+  uint8_t mon = t.tm_mon + 1;
+  return {uint8_t(t.tm_year - 100), uint8_t(t.tm_mday), uint8_t(t.tm_hour), uint8_t(t.tm_min | ((mon & 0x0C) << 4)),
+          uint8_t(t.tm_sec | ((mon & 0x03) << 6))};
+}
+
+void MaxRF::finish_tx_(bool success) {
+  if (!this->tx_queue_.empty()) {
+    const TxMessage &m = this->tx_queue_.front();
+    if (success) {
+      ESP_LOGI(TAG, "%s an %06" PRIX32 " bestätigt", type_name(m.type), m.dst);
+    } else {
+      ESP_LOGW(TAG, "%s an %06" PRIX32 " ohne Bestätigung – aufgegeben", type_name(m.type), m.dst);
+#ifdef USE_TEXT_SENSOR
+      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s FEHLGESCHLAGEN (kein Ack)", this->address_, m.dst,
+                        type_name(m.type));
+#endif
+      for (auto *l : this->device_listeners_) {
+        if (l->get_max_address() == m.dst)
+          l->on_send_failed();
+      }
+    }
+    this->tx_queue_.pop_front();
+  }
+  this->tx_state_ = TxState::PAUSE;
+  this->tx_state_since_ = millis();
+}
+
+void MaxRF::process_tx_() {
+  uint32_t now = millis();
+  switch (this->tx_state_) {
+    case TxState::PAUSE:
+      if (now - this->tx_state_since_ >= 50)
+        this->tx_state_ = TxState::IDLE;
+      return;
+
+    case TxState::IDLE: {
+      if (this->tx_queue_.empty())
+        return;
+      if (int32_t(now - this->tx_hold_until_) < 0)
+        return;
+      TxMessage &m = this->tx_queue_.front();
+      uint8_t frame[64];
+      size_t len = this->build_frame_(m, frame);
+      uint32_t needed = airtime_ms_(len, m.long_preamble);
+      if (this->brake_enabled_ && this->airtime_used_ms_() + needed > AIRTIME_LIMIT_MS) {
+        if (now - this->brake_blocked_log_ms_ > 30000) {
+          this->brake_blocked_log_ms_ = now;
+          ESP_LOGW(TAG, "Sendezeitbremse: %.1f s in der letzten Stunde verbraucht, %s an %06" PRIX32 " wartet",
+                   this->airtime_used_ms_() / 1000.0f, type_name(m.type), m.dst);
+        }
+        return;
+      }
+      char hex[3 * 64 + 1];
+      to_hex(m.payload.data(), m.payload.size(), hex, sizeof(hex));
+      ESP_LOGI(TAG, "Sende %s an %06" PRIX32 " (cnt=%02X, %s, %u ms Sendezeit) %s", type_name(m.type), m.dst,
+               m.msg_cnt, m.long_preamble ? "mit Weckruf" : "direkt", (unsigned) needed, hex);
+#ifdef USE_TEXT_SENSOR
+      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s%s | %s", this->address_, m.dst, type_name(m.type),
+                        m.long_preamble ? " (Weckruf)" : "", hex);
+#endif
+      if (!m.long_preamble) {
+        this->transmit_short_(frame, len);
+        if (m.needs_ack) {
+          this->tx_state_ = TxState::WAIT_ACK;
+          this->tx_state_since_ = millis();
+          this->tx_acked_ = false;
+        } else {
+          this->finish_tx_(true);
+        }
+        return;
+      }
+      // Lange Präambel: TX ohne Daten im FIFO -> der CC1101 sendet so lange Präambel, bis Daten kommen
+      this->strobe_(CC_SIDLE);
+      uint32_t start = millis();
+      while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 5) {
+      }
+      this->strobe_(CC_SFTX);
+      this->strobe_(CC_STX);
+      start = millis();
+      uint8_t marc;
+      while ((marc = this->read_status_(CC_MARCSTATE)) != MARC_TX && millis() - start < 10) {
+      }
+      if (marc != MARC_TX) {
+        ESP_LOGW(TAG, "Funkchip geht nicht in TX (Status 0x%02X)", marc);
+        this->enter_rx_();
+        this->tx_state_ = TxState::PAUSE;
+        this->tx_state_since_ = millis();
+        return;
+      }
+      this->tx_frame_airtime_ = needed;
+      this->tx_state_ = TxState::PREAMBLE;
+      this->tx_state_since_ = now;
+      return;
+    }
+
+    case TxState::PREAMBLE: {
+      if (now - this->tx_state_since_ < LONG_PREAMBLE_MS)
+        return;
+      TxMessage &m = this->tx_queue_.front();
+      uint8_t frame[64];
+      size_t len = this->build_frame_(m, frame);
+      this->write_burst_(CC_FIFO, frame, len);
+      this->tx_state_ = TxState::SENDING;
+      this->tx_state_since_ = now;
+      return;
+    }
+
+    case TxState::SENDING: {
+      uint8_t marc = this->read_status_(CC_MARCSTATE);
+      bool done = marc == MARC_RX || marc == MARC_IDLE;
+      bool failed = marc == MARC_TXFIFO_UNDERFLOW || (now - this->tx_state_since_ > 300);
+      if (!done && !failed)
+        return;
+      this->enter_rx_();
+      this->account_airtime_(this->tx_frame_airtime_);
+      if (failed) {
+        ESP_LOGW(TAG, "Senden fehlgeschlagen (Status 0x%02X)", marc);
+      }
+      TxMessage &m = this->tx_queue_.front();
+      if (m.needs_ack && !failed) {
+        this->tx_state_ = TxState::WAIT_ACK;
+        this->tx_state_since_ = millis();
+        this->tx_acked_ = false;
+      } else if (failed && m.retries_left > 0) {
+        m.retries_left--;
+        this->tx_state_ = TxState::PAUSE;
+        this->tx_state_since_ = millis();
+      } else {
+        this->finish_tx_(!failed);
+      }
+      return;
+    }
+
+    case TxState::WAIT_ACK: {
+      if (this->tx_acked_) {
+        this->finish_tx_(true);
+        return;
+      }
+      if (now - this->tx_state_since_ < ACK_TIMEOUT_MS)
+        return;
+      TxMessage &m = this->tx_queue_.front();
+      if (m.retries_left > 0) {
+        m.retries_left--;
+        m.long_preamble = true;  // beim nächsten Versuch auf jeden Fall wecken
+        ESP_LOGW(TAG, "Keine Bestätigung von %06" PRIX32 " – neuer Versuch (%u übrig)", m.dst, m.retries_left);
+        this->tx_state_ = TxState::PAUSE;
+        this->tx_state_since_ = now;
+      } else {
+        this->finish_tx_(false);
+      }
+      return;
+    }
+  }
+}
+
+void MaxRF::start_pairing(uint32_t duration_ms) {
+  this->pairing_active_ = true;
+  this->pairing_until_ = millis() + duration_ms;
+  ESP_LOGI(TAG, "Anlernmodus für %" PRIu32 " s aktiv – jetzt am Thermostat Boost ca. 3 s gedrückt halten",
+           duration_ms / 1000);
+#ifdef USE_TEXT_SENSOR
+  this->queue_line_("Anlernmodus aktiv (%" PRIu32 " s), Zentrale %06" PRIX32, duration_ms / 1000, this->address_);
+#endif
+}
+
+bool MaxRF::parse_thermostat_info(const uint8_t *p, size_t len, ThermostatInfo &out) {
+  if (len < 3)
+    return false;
+  out.mode = p[0] & 0x03;
+  out.locked = p[0] & 0x20;
+  out.battery_low = p[0] & 0x80;
+  out.valve = p[1];
+  out.target = (p[2] & 0x7F) / 2.0f;
+  out.measured = NAN;
+  if (out.mode != 2 && len >= 5) {
+    uint16_t raw = ((p[3] & 0x01) << 8) | p[4];
+    if (raw != 0)
+      out.measured = raw / 10.0f;
+  }
+  return true;
+}
+
+
+void MaxRF::setup() {
+  this->last_summary_ms_ = millis();
+  this->airtime_minute_ = millis() / 60000;
+  this->gdo0_pin_->setup();
+  this->gdo0_pin_->pin_mode(gpio::FLAG_INPUT);
+  this->spi_setup();
+  if (!this->reset_radio_()) {
+    ESP_LOGE(TAG, "CC1101 antwortet nicht – Verkabelung prüfen");
+    this->mark_failed();
+    return;
+  }
+  this->configure_radio_();
+  this->enter_rx_();
+  this->radio_ok_ = true;
+  // Schleife ohne Pause laufen lassen, damit Quittungen schnell rausgehen
+  this->high_freq_.start();
+}
 
 void MaxRF::loop() {
   uint32_t now = millis();
+  if (this->radio_ok_) {
+    if (this->tx_state_ == TxState::IDLE || this->tx_state_ == TxState::WAIT_ACK ||
+        this->tx_state_ == TxState::PAUSE)
+      this->check_rx_();
+    this->process_tx_();
+  }
+  if (this->pairing_active_ && int32_t(now - this->pairing_until_) >= 0) {
+    this->pairing_active_ = false;
+    ESP_LOGI(TAG, "Anlernmodus beendet");
+  }
+  if (!this->brake_enabled_ && now - this->brake_warn_ms_ >= 600000) {
+    this->brake_warn_ms_ = now;
+    ESP_LOGW(TAG, "Hinweis: Sendezeitbremse ist AUS (%.1f s in der letzten Stunde gesendet)",
+             this->airtime_used_ms_() / 1000.0f);
+  }
+#ifdef USE_SENSOR
+  if (this->airtime_sensor_ != nullptr && now - this->airtime_sensor_ms_ >= 30000) {
+    this->airtime_sensor_ms_ = now;
+    this->airtime_sensor_->publish_state(this->airtime_used_ms_() / 1000.0f);
+  }
+#endif
 #ifdef USE_TEXT_SENSOR
   if (this->queue_count_ > 0 && now - this->last_publish_ms_ >= 250) {
     this->last_publish_ms_ = now;
@@ -125,9 +721,7 @@ void MaxRF::loop() {
     this->queue_count_--;
   }
 #endif
-  if (this->summary_interval_ms_ == 0)
-    return;
-  if (now - this->last_summary_ms_ >= this->summary_interval_ms_) {
+  if (this->summary_interval_ms_ != 0 && now - this->last_summary_ms_ >= this->summary_interval_ms_) {
     this->last_summary_ms_ = now;
     this->log_summary_();
   }
@@ -135,13 +729,40 @@ void MaxRF::loop() {
 
 void MaxRF::dump_config() {
   ESP_LOGCONFIG(TAG,
-                "eQ-3 MAX! (Stufe 1: nur mithören)\n"
+                "eQ-3 MAX!\n"
+                "  Zentralenadresse: %06" PRIX32 "\n"
+                "  Sendezeitbremse: %s\n"
                 "  Übersicht alle: %" PRIu32 " s",
-                this->summary_interval_ms_ / 1000);
+                this->address_, this->brake_enabled_ ? "an" : "AUS", this->summary_interval_ms_ / 1000);
+  LOG_PIN("  CS Pin: ", this->cs_);
+  LOG_PIN("  GDO0 Pin: ", this->gdo0_pin_);
+  if (this->is_failed())
+    ESP_LOGE(TAG, "  CC1101 nicht gefunden!");
 #ifdef USE_TEXT_SENSOR
   LOG_TEXT_SENSOR("  ", "Letztes Telegramm", this->last_message_sensor_);
 #endif
+#ifdef USE_SENSOR
+  LOG_SENSOR("  ", "Sendezeit", this->airtime_sensor_);
+#endif
 }
+
+#ifdef USE_TEXT_SENSOR
+void MaxRF::queue_line_(const char *fmt, ...) {
+  if (this->last_message_sensor_ == nullptr)
+    return;
+  if (this->queue_count_ >= QUEUE_SIZE) {
+    this->queue_head_ = (this->queue_head_ + 1) % QUEUE_SIZE;
+    this->queue_count_--;
+    this->queue_dropped_++;
+  }
+  char *line = this->queue_[(this->queue_head_ + this->queue_count_) % QUEUE_SIZE];
+  this->queue_count_++;
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(line, 256, fmt, args);
+  va_end(args);
+}
+#endif
 
 SeenDevice *MaxRF::remember_(uint32_t address) {
   for (auto &d : this->devices_) {
@@ -255,17 +876,11 @@ void MaxRF::decode_payload_(uint8_t type, const uint8_t *p, size_t len, char *ou
   }
 }
 
-void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) {
+
+void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
   char raw[3 * 64 + 1];
-  if (packet.size() < HEADER_LEN) {
-    this->packets_short_++;
-    to_hex(packet.data(), packet.size(), raw, sizeof(raw));
-    ESP_LOGW(TAG, "Zu kurzes Paket (%u Bytes, RSSI %.0f dBm): %s", (unsigned) packet.size(), rssi, raw);
-    return;
-  }
   this->packets_ok_++;
 
-  const uint8_t *d = packet.data();
   uint8_t msg_cnt = d[0];
   uint8_t flags = d[1];
   uint8_t type = d[2];
@@ -273,15 +888,52 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
   uint32_t dst = addr24(d + 6);
   uint8_t group = d[9];
   const uint8_t *payload = d + HEADER_LEN;
-  size_t payload_len = packet.size() - HEADER_LEN;
+  size_t payload_len = len - HEADER_LEN;
 
+  // --- Protokoll zuerst, damit Antworten schnell rausgehen ---
+  bool for_us = dst == this->address_;
+  if (type == PAIR_PING && this->pairing_active_ && (dst == 0 || for_us)) {
+    this->send_pair_pong_(src, msg_cnt);
+    ESP_LOGI(TAG, "Anlernen: PairPong an %06" PRIX32 " gesendet", src);
+#ifdef USE_TEXT_SENSOR
+    this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " PairPong (Anlernen)", this->address_, src);
+#endif
+    // Das Gerät quittiert den PairPong – erst danach die Uhrzeit schicken
+    this->tx_hold_until_ = millis() + 300;
+    auto ti = this->time_information_payload_();
+    if (!ti.empty())
+      this->send(src, TIME_INFORMATION, ti, false, true);
+  } else if (for_us && type == ACK) {
+    if (this->tx_state_ == TxState::WAIT_ACK && !this->tx_queue_.empty()) {
+      const TxMessage &m = this->tx_queue_.front();
+      if (m.dst == src && m.msg_cnt == msg_cnt)
+        this->tx_acked_ = true;
+    }
+  } else if (for_us && type != PAIR_PING) {
+    this->send_ack_(src, msg_cnt);
+  }
+
+  // --- Zustand an zugehörige Entitäten weitergeben ---
+  ThermostatInfo info;
+  bool have_info = false;
+  if (type == THERMOSTAT_STATE)
+    have_info = parse_thermostat_info(payload, payload_len, info);
+  else if (type == ACK && payload_len >= 4 && payload[0] == 0x01)
+    have_info = parse_thermostat_info(payload + 1, payload_len - 1, info);
+  if (have_info) {
+    for (auto *l : this->device_listeners_) {
+      if (l->get_max_address() == src)
+        l->on_thermostat_info(info);
+    }
+  }
+
+  // --- Ausgabe ---
   char decoded[160];
   this->decode_payload_(type, payload, payload_len, decoded, sizeof(decoded));
   to_hex(payload, payload_len, raw, sizeof(raw));
 
-  ESP_LOGI(TAG, "%06" PRIX32 " -> %06" PRIX32 "  %-21s cnt=%02X flags=%02X grp=%02X  RSSI %.0f dBm, Abw. %.1f kHz%s%s",
-           src, dst, type_name(type), msg_cnt, flags, group, rssi, freq_offset / 1000.0f, decoded[0] ? "  | " : "",
-           decoded);
+  ESP_LOGI(TAG, "%06" PRIX32 " -> %06" PRIX32 "  %-21s cnt=%02X flags=%02X grp=%02X  RSSI %.0f dBm%s%s", src, dst,
+           type_name(type), msg_cnt, flags, group, rssi, decoded[0] ? "  | " : "", decoded);
   if (payload_len > 0)
     ESP_LOGD(TAG, "  Nutzdaten: %s", raw);
 
@@ -296,7 +948,6 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
       memcpy(dev->serial, payload + 3, 10);
       dev->serial[10] = '\0';
     } else if (dev->device_type == 0xFF) {
-      // Gerätetyp aus der Nachricht ableiten, so gut es geht
       if (type == THERMOSTAT_STATE)
         dev->device_type = 1;
       else if (type == WALL_THERMOSTAT_STATE || type == WALL_THERMOSTAT_CONTROL)
@@ -309,20 +960,9 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
   }
 
 #ifdef USE_TEXT_SENSOR
-  if (this->last_message_sensor_ != nullptr) {
-    // Laufende Nummer vorne, damit auch zwei gleiche Telegramme hintereinander im HA-Verlauf landen.
-    // HA erlaubt höchstens 255 Zeichen pro Zustand.
-    if (this->queue_count_ >= QUEUE_SIZE) {
-      // Puffer voll: ältestes Telegramm verwerfen
-      this->queue_head_ = (this->queue_head_ + 1) % QUEUE_SIZE;
-      this->queue_count_--;
-      this->queue_dropped_++;
-    }
-    char *line = this->queue_[(this->queue_head_ + this->queue_count_) % QUEUE_SIZE];
-    this->queue_count_++;
-    snprintf(line, 256, "#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src,
-             dst, type_name(type), rssi, decoded[0] ? " | " : "", decoded, raw);
-  }
+  // Laufende Nummer vorne, damit auch zwei gleiche Telegramme hintereinander im HA-Verlauf landen.
+  this->queue_line_("#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src, dst,
+                    type_name(type), rssi, decoded[0] ? " | " : "", decoded, raw);
 #endif
 
   std::vector<uint8_t> payload_vec(payload, payload + payload_len);
@@ -331,8 +971,11 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
 
 void MaxRF::log_summary_() {
   uint32_t now = millis();
-  ESP_LOGI(TAG, "Übersicht: %" PRIu32 " Telegramme, %" PRIu32 " zu kurz, %u Absender gehört", this->packets_ok_,
-           this->packets_short_, (unsigned) this->devices_.size());
+  ESP_LOGI(TAG,
+           "Übersicht: %" PRIu32 " Telegramme, %" PRIu32 " ungültig, %" PRIu32 " Empfangsfehler, %u Absender gehört, "
+           "%.1f s Sendezeit in der letzten Stunde",
+           this->packets_ok_, this->packets_short_, this->rx_errors_, (unsigned) this->devices_.size(),
+           this->airtime_used_ms_() / 1000.0f);
 #ifdef USE_TEXT_SENSOR
   if (this->queue_dropped_ > 0)
     ESP_LOGW(TAG, "  %" PRIu32 " Telegramme nicht an HA übertragen (Puffer voll)", this->queue_dropped_);
