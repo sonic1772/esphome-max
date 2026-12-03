@@ -413,8 +413,18 @@ void MaxRF::set_brake_enabled(bool enabled) {
 
 // ================================================================== Senden
 
+bool MaxRF::is_own_address_(uint32_t a) const {
+  if (a == this->address_)
+    return true;
+  for (uint32_t v : this->virtual_addresses_) {
+    if (v == a)
+      return true;
+  }
+  return false;
+}
+
 bool MaxRF::send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload, bool long_preamble, bool needs_ack,
-                 uint8_t flags, uint8_t group) {
+                 uint8_t flags, uint8_t group, uint32_t src, std::function<void(bool)> on_done) {
   if (!this->radio_ok_) {
     ESP_LOGW(TAG, "Funkchip nicht bereit – %s an %06" PRIX32 " verworfen", type_name(type), dst);
     return false;
@@ -424,6 +434,7 @@ bool MaxRF::send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload
     return false;
   }
   TxMessage m;
+  m.src = src == 0 ? this->address_ : src;
   m.dst = dst;
   m.type = type;
   m.flags = flags;
@@ -433,7 +444,8 @@ bool MaxRF::send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload
   m.needs_ack = needs_ack;
   m.retries_left = needs_ack ? TX_RETRIES : 0;
   m.msg_cnt = this->msg_cnt_++;
-  this->tx_queue_.push_back(m);
+  m.on_done = std::move(on_done);
+  this->tx_queue_.push_back(std::move(m));
   return true;
 }
 
@@ -443,9 +455,9 @@ size_t MaxRF::build_frame_(const TxMessage &m, uint8_t *out) {
   out[n++] = m.msg_cnt;
   out[n++] = m.flags;
   out[n++] = m.type;
-  out[n++] = (this->address_ >> 16) & 0xFF;
-  out[n++] = (this->address_ >> 8) & 0xFF;
-  out[n++] = this->address_ & 0xFF;
+  out[n++] = (m.src >> 16) & 0xFF;
+  out[n++] = (m.src >> 8) & 0xFF;
+  out[n++] = m.src & 0xFF;
   out[n++] = (m.dst >> 16) & 0xFF;
   out[n++] = (m.dst >> 8) & 0xFF;
   out[n++] = m.dst & 0xFF;
@@ -455,14 +467,14 @@ size_t MaxRF::build_frame_(const TxMessage &m, uint8_t *out) {
   return n;
 }
 
-void MaxRF::send_ack_(uint32_t dst, uint8_t msg_cnt) {
+void MaxRF::send_ack_(uint32_t dst, uint8_t msg_cnt, uint32_t src) {
   uint8_t f[12] = {11,
                    msg_cnt,
                    0x02,
                    ACK,
-                   uint8_t(this->address_ >> 16),
-                   uint8_t(this->address_ >> 8),
-                   uint8_t(this->address_),
+                   uint8_t(src >> 16),
+                   uint8_t(src >> 8),
+                   uint8_t(src),
                    uint8_t(dst >> 16),
                    uint8_t(dst >> 8),
                    uint8_t(dst),
@@ -470,7 +482,7 @@ void MaxRF::send_ack_(uint32_t dst, uint8_t msg_cnt) {
                    0x01};
   delay(REPLY_DELAY_MS);
   this->transmit_short_(f, sizeof(f));
-  ESP_LOGD(TAG, "Ack an %06" PRIX32 " gesendet", dst);
+  ESP_LOGD(TAG, "Ack %06" PRIX32 " -> %06" PRIX32 " gesendet", src, dst);
 }
 
 void MaxRF::send_pair_pong_(uint32_t dst, uint8_t msg_cnt) {
@@ -510,7 +522,7 @@ void MaxRF::finish_tx_(bool success) {
     } else {
       ESP_LOGW(TAG, "%s an %06" PRIX32 " ohne Bestätigung – aufgegeben", type_name(m.type), m.dst);
 #ifdef USE_TEXT_SENSOR
-      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s FEHLGESCHLAGEN (kein Ack)", this->address_, m.dst,
+      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s FEHLGESCHLAGEN (kein Ack)", m.src, m.dst,
                         type_name(m.type));
 #endif
       for (auto *l : this->device_listeners_) {
@@ -518,7 +530,10 @@ void MaxRF::finish_tx_(bool success) {
           l->on_send_failed();
       }
     }
+    auto cb = std::move(this->tx_queue_.front().on_done);
     this->tx_queue_.pop_front();
+    if (cb)
+      cb(success);
   }
   this->tx_state_ = TxState::PAUSE;
   this->tx_state_since_ = millis();
@@ -554,7 +569,7 @@ void MaxRF::process_tx_() {
       ESP_LOGI(TAG, "Sende %s an %06" PRIX32 " (cnt=%02X, %s, %u ms Sendezeit) %s", type_name(m.type), m.dst,
                m.msg_cnt, m.long_preamble ? "mit Weckruf" : "direkt", (unsigned) needed, hex);
 #ifdef USE_TEXT_SENSOR
-      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s%s | %s", this->address_, m.dst, type_name(m.type),
+      this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " %s%s | %s", m.src, m.dst, type_name(m.type),
                         m.long_preamble ? " (Weckruf)" : "", hex);
 #endif
       if (!m.long_preamble) {
@@ -901,8 +916,8 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
   size_t payload_len = len - HEADER_LEN;
 
   // --- Protokoll zuerst, damit Antworten schnell rausgehen ---
-  bool for_us = dst == this->address_;
-  if (type == PAIR_PING && this->pairing_active_ && (dst == 0 || for_us)) {
+  bool for_us = this->is_own_address_(dst);
+  if (type == PAIR_PING && this->pairing_active_ && (dst == 0 || dst == this->address_)) {
     this->send_pair_pong_(src, msg_cnt);
     ESP_LOGI(TAG, "Anlernen: PairPong an %06" PRIX32 " gesendet", src);
 #ifdef USE_TEXT_SENSOR
@@ -916,20 +931,20 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
   } else if (for_us && type == ACK) {
     if (this->tx_state_ == TxState::WAIT_ACK && !this->tx_queue_.empty()) {
       const TxMessage &m = this->tx_queue_.front();
-      if (m.dst == src && m.msg_cnt == msg_cnt)
+      if (m.dst == src && m.src == dst && m.msg_cnt == msg_cnt)
         this->tx_acked_ = true;
     }
-  } else if (for_us && type == TIME_INFORMATION && payload_len == 0) {
+  } else if (dst == this->address_ && type == TIME_INFORMATION && payload_len == 0) {
     // Das Gerät fragt nach der Uhrzeit (z. B. direkt nach dem Anlernen) – mit der Uhrzeit antworten
     auto ti = this->time_information_payload_();
     if (!ti.empty()) {
       this->tx_hold_until_ = millis() + 100;
       this->send(src, TIME_INFORMATION, ti, false, true);
     } else {
-      this->send_ack_(src, msg_cnt);
+      this->send_ack_(src, msg_cnt, dst);
     }
   } else if (for_us && type != PAIR_PING) {
-    this->send_ack_(src, msg_cnt);
+    this->send_ack_(src, msg_cnt, dst);
   }
 
   // --- Zustand an zugehörige Entitäten weitergeben ---
@@ -945,6 +960,9 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
     l->on_seen(rssi);
     if (have_info)
       l->on_thermostat_info(info);
+    // Meldung des Thermostats an sein (virtuelles) Wandthermostat
+    if (type == SET_TEMPERATURE && for_us && payload_len >= 1)
+      l->on_setpoint_report(payload[0] >> 6, (payload[0] & 0x3F) / 2.0f);
   }
 
   // --- Ausgabe ---

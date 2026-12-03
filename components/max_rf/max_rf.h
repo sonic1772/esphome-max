@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <vector>
 
 namespace esphome::max_rf {
@@ -61,6 +62,9 @@ class MaxDeviceListener {
   virtual void on_thermostat_info(const ThermostatInfo &info) = 0;
   virtual void on_send_failed() {}
   virtual void on_seen(float rssi) {}
+  // Das Thermostat meldet seinem (virtuellen) Wandthermostat eine neue Solltemperatur,
+  // z. B. weil jemand am Rad gedreht hat oder das Wochenprogramm umschaltet
+  virtual void on_setpoint_report(uint8_t mode, float target) {}
 };
 
 // Ein Gerät, das wir gehört haben (nur für die Übersicht im Log)
@@ -76,6 +80,7 @@ struct SeenDevice {
 
 // Ein Telegramm in der Sendewarteschlange
 struct TxMessage {
+  uint32_t src;  // 0 = eigene Zentralenadresse, sonst z. B. ein virtuelles Wandthermostat
   uint32_t dst;
   uint8_t type;
   uint8_t flags;
@@ -85,6 +90,7 @@ struct TxMessage {
   bool needs_ack;
   uint8_t retries_left;
   uint8_t msg_cnt;
+  std::function<void(bool)> on_done;  // wird mit true (bestätigt) oder false (aufgegeben) aufgerufen
 };
 
 class MaxRF : public Component,
@@ -113,7 +119,10 @@ class MaxRF : public Component,
   // --- Senden ---
   // Reiht ein Telegramm in die Warteschlange ein. long_preamble = Thermostat erst wecken (1 s).
   bool send(uint32_t dst, uint8_t type, const std::vector<uint8_t> &payload, bool long_preamble = true,
-            bool needs_ack = true, uint8_t flags = 0x00, uint8_t group = 0x00);
+            bool needs_ack = true, uint8_t flags = 0x00, uint8_t group = 0x00, uint32_t src = 0,
+            std::function<void(bool)> on_done = nullptr);
+  // Zusätzliche eigene Adressen (virtuelle Wandthermostate): dafür wird quittiert
+  void add_virtual_address(uint32_t address) { this->virtual_addresses_.push_back(address); }
   void register_device(MaxDeviceListener *dev) { this->device_listeners_.push_back(dev); }
 
   // --- Sendezeitbremse (1 % = 36 s pro Stunde) ---
@@ -146,7 +155,8 @@ class MaxRF : public Component,
 
   // Protokoll
   void handle_packet_(const uint8_t *d, size_t len, float rssi);
-  void send_ack_(uint32_t dst, uint8_t msg_cnt);
+  void send_ack_(uint32_t dst, uint8_t msg_cnt, uint32_t src);
+  bool is_own_address_(uint32_t a) const;
   void send_pair_pong_(uint32_t dst, uint8_t msg_cnt);
   std::vector<uint8_t> time_information_payload_();
   size_t build_frame_(const TxMessage &m, uint8_t *out);
@@ -191,6 +201,7 @@ class MaxRF : public Component,
   bool pairing_active_{false};
 
   std::vector<MaxDeviceListener *> device_listeners_;
+  std::vector<uint32_t> virtual_addresses_;
   std::vector<SeenDevice> devices_;
   uint32_t summary_interval_ms_{600000};
   uint32_t last_summary_ms_{0};

@@ -10,7 +10,7 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 |---|---|---|
 | 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, getestet** |
 | 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **funktioniert (erster Test 03.12.2026)** |
-| 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | geplant |
+| 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | **in Arbeit, ungetestet** |
 | 4 | Fensterkontakte (echt/virtuell), Batterie, Ventilstellung, Wochenprogramme | geplant |
 | 5 | Optional: Begleit-Integration (HACS) mit eigener Seitenleisten-Seite – Geräte nach Bereichen, Anlernen, Sensoren per Auswahl verknüpfen. Bis dahin Bedienung über Dashboard + ESPHome-Aktionen | später |
 
@@ -21,6 +21,15 @@ Gesendet wird nur, wenn du es auslöst (Anlernen, Bedienung einer `climate`-Enti
 ### Sendezeitbremse
 
 Im 868-MHz-Band darf jeder Sender höchstens 1 % der Zeit senden (36 s pro Stunde). Die Bremse hält das ein; ein Weckruf kostet rund 1 s. Der Schalter „Sendezeitbremse“ lässt sich zum Testen ausschalten – er schaltet sich **nie von selbst** wieder ein, auch nicht nach einem Neustart. Ist sie aus, warnt das Log alle 10 Minuten, und der Sensor „Sendezeit letzte Stunde“ zeigt den Verbrauch weiter an. Ohne Bremse bist du selbst für die Einhaltung verantwortlich.
+
+### Virtuelles Wandthermostat
+
+Statt des Fühlers am Heizkörper regelt das Thermostat nach einem beliebigen Sensor aus HA. Der ESP verhält sich dafür wie ein echtes MAX!-Wandthermostat mit eigener Funkadresse:
+
+1. `virtual_wall_thermostat:` mit eigener Adresse und `temperature_source` (z. B. ein `homeassistant`-Sensor) am `climate`-Eintrag ergänzen.
+2. Einmal „Mit Wandthermostat verknüpfen“ drücken – der ESP schickt `AddLinkPartner` an das Thermostat und merkt sich die Verknüpfung.
+3. Ab dann geht alle 5 Minuten (und bei Änderungen ab 0,2 K, höchstens einmal pro Minute) `WallThermostatControl` mit Soll- und Ist-Temperatur ans Thermostat. Kosten: rund 13 s Sendezeit pro Stunde.
+4. Meldet das Thermostat eine neue Solltemperatur an „sein“ Wandthermostat (jemand dreht am Rad, Wochenprogramm), quittiert der ESP sofort für die virtuelle Adresse.
 
 ### Anlernen
 

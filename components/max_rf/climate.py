@@ -8,6 +8,7 @@ from esphome.const import (
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_SIGNAL_STRENGTH,
     DEVICE_CLASS_TEMPERATURE,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
@@ -24,9 +25,32 @@ CONF_VALVE = "valve"
 CONF_RSSI = "rssi"
 CONF_STATUS_BUTTON = "status_button"
 CONF_BATTERY_LOW = "battery_low"
+CONF_VIRTUAL_WALL_THERMOSTAT = "virtual_wall_thermostat"
+CONF_TEMPERATURE_SOURCE = "temperature_source"
+CONF_INTERVAL = "interval"
+CONF_LINK_BUTTON = "link_button"
 
 MaxClimate = max_rf_ns.class_("MaxClimate", climate.Climate, cg.Component)
 MaxStatusButton = max_rf_ns.class_("MaxStatusButton", button.Button)
+MaxLinkButton = max_rf_ns.class_("MaxLinkButton", button.Button)
+
+VWT_SCHEMA = cv.Schema(
+    {
+        # Eigene Funkadresse des virtuellen Wandthermostats – frei wählbar, aber eindeutig
+        cv.Required(CONF_ADDRESS): cv.hex_int_range(min=1, max=0xFFFFFF),
+        # Sensor mit der Raumtemperatur, z. B. ein homeassistant-Sensor mit dem Zigbee-Fühler
+        cv.Required(CONF_TEMPERATURE_SOURCE): cv.use_id(sensor.Sensor),
+        cv.Optional(CONF_INTERVAL, default="5min"): cv.All(
+            cv.positive_time_period_milliseconds,
+            cv.Range(min=cv.TimePeriod(minutes=2)),
+        ),
+        cv.Optional(CONF_LINK_BUTTON): button.button_schema(
+            MaxLinkButton,
+            entity_category=ENTITY_CATEGORY_CONFIG,
+            icon="mdi:link-variant",
+        ),
+    }
+)
 
 CONFIG_SCHEMA = (
     climate.climate_schema(MaxClimate)
@@ -59,6 +83,7 @@ CONFIG_SCHEMA = (
                 device_class=DEVICE_CLASS_BATTERY,
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            cv.Optional(CONF_VIRTUAL_WALL_THERMOSTAT): VWT_SCHEMA,
             cv.Optional(CONF_STATUS_BUTTON): button.button_schema(
                 MaxStatusButton,
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -100,3 +125,11 @@ async def to_code(config):
     if conf := config.get(CONF_STATUS_BUTTON):
         b = await button.new_button(_inherit_device(config, conf))
         cg.add(b.set_climate(var))
+    if vwt := config.get(CONF_VIRTUAL_WALL_THERMOSTAT):
+        cg.add(var.set_vwt_address(vwt[CONF_ADDRESS]))
+        src = await cg.get_variable(vwt[CONF_TEMPERATURE_SOURCE])
+        cg.add(var.set_vwt_source(src))
+        cg.add(var.set_vwt_interval(vwt[CONF_INTERVAL]))
+        if conf := vwt.get(CONF_LINK_BUTTON):
+            b = await button.new_button(_inherit_device(config, conf))
+            cg.add(b.set_climate(var))

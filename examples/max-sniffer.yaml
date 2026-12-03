@@ -74,6 +74,11 @@ button:
     pair:
       name: "Anlernen starten"
 
+# Raumtemperatur aus HA (z. B. Zigbee-Fühler) für das virtuelle Wandthermostat
+  - platform: homeassistant
+    id: kueche_luft
+    entity_id: sensor.kuche_sensor_luft_temperature
+
 # Pro angelerntem Heizkörperthermostat ein Eintrag (Adresse aus dem Log beim Anlernen)
 climate:
   - platform: max_rf
@@ -91,3 +96,10 @@ climate:
       name: "Batterie"
     status_button:
       name: "Status abfragen"
+    # Virtuelles Wandthermostat: schickt die Raumtemperatur des Sensors ans Thermostat
+    virtual_wall_thermostat:
+      address: 0x4D4201          # eigene, eindeutige Adresse
+      temperature_source: kueche_luft
+      interval: 5min
+      link_button:
+        name: "Mit Wandthermostat verknüpfen"   # einmal drücken
