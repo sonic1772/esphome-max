@@ -223,8 +223,11 @@ void MaxRF::decode_payload_(uint8_t type, const uint8_t *p, size_t len, char *ou
     case WALL_THERMOSTAT_STATE:
       if (len >= 3) {
         int n = snprintf(out, out_size, "Modus %s, Soll %.1f °C", mode_name(p[0] & 0x03), (p[2] & 0x7F) / 2.0f);
-        if (len >= 7 && n > 0 && size_t(n) < out_size) {
-          float measured = (((p[2] & 0x80) << 1) | p[6]) / 10.0f;
+        // Ist-Temperatur: bei 7 Bytes im letzten Byte (Byte 6), bei der kurzen Form mit 5 Bytes in Byte 4
+        // (z. B. "18 01 2F 00 E3" = 22,7 °C). Das oberste Bit steckt in Byte 2.
+        uint8_t temp_idx = len >= 7 ? 6 : (len == 5 ? 4 : 0);
+        if (temp_idx != 0 && n > 0 && size_t(n) < out_size) {
+          float measured = (((p[2] & 0x80) << 1) | p[temp_idx]) / 10.0f;
           n += snprintf(out + n, out_size - n, ", Ist %.1f °C", measured);
         }
         if (n > 0 && size_t(n) < out_size) {
