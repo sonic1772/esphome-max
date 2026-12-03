@@ -35,6 +35,8 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   void set_vwt_interval(uint32_t ms) { this->vwt_interval_ms_ = ms; }
   // Verknüpft das Heizkörperthermostat mit dem virtuellen Wandthermostat (AddLinkPartner)
   void link_vwt();
+  // Löst die Verknüpfung wieder (RemoveLinkPartner) – das Thermostat regelt dann nach seinem eigenen Fühler
+  void unlink_vwt();
 
   void set_temperature_sensor(sensor::Sensor *s) { this->temperature_sensor_ = s; }
   void set_valve_sensor(sensor::Sensor *s) { this->valve_sensor_ = s; }
@@ -77,6 +79,16 @@ class MaxStatusButton : public button::Button {
 
  protected:
   void press_action() override { this->climate_->request_status(); }
+  MaxClimate *climate_{nullptr};
+};
+
+// Taste „Verknüpfung lösen“
+class MaxUnlinkButton : public button::Button {
+ public:
+  void set_climate(MaxClimate *c) { this->climate_ = c; }
+
+ protected:
+  void press_action() override { this->climate_->unlink_vwt(); }
   MaxClimate *climate_{nullptr};
 };
 

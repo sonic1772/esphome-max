@@ -29,10 +29,12 @@ CONF_VIRTUAL_WALL_THERMOSTAT = "virtual_wall_thermostat"
 CONF_TEMPERATURE_SOURCE = "temperature_source"
 CONF_INTERVAL = "interval"
 CONF_LINK_BUTTON = "link_button"
+CONF_UNLINK_BUTTON = "unlink_button"
 
 MaxClimate = max_rf_ns.class_("MaxClimate", climate.Climate, cg.Component)
 MaxStatusButton = max_rf_ns.class_("MaxStatusButton", button.Button)
 MaxLinkButton = max_rf_ns.class_("MaxLinkButton", button.Button)
+MaxUnlinkButton = max_rf_ns.class_("MaxUnlinkButton", button.Button)
 
 VWT_SCHEMA = cv.Schema(
     {
@@ -48,6 +50,11 @@ VWT_SCHEMA = cv.Schema(
             MaxLinkButton,
             entity_category=ENTITY_CATEGORY_CONFIG,
             icon="mdi:link-variant",
+        ),
+        cv.Optional(CONF_UNLINK_BUTTON): button.button_schema(
+            MaxUnlinkButton,
+            entity_category=ENTITY_CATEGORY_CONFIG,
+            icon="mdi:link-variant-off",
         ),
     }
 )
@@ -131,5 +138,8 @@ async def to_code(config):
         cg.add(var.set_vwt_source(src))
         cg.add(var.set_vwt_interval(vwt[CONF_INTERVAL]))
         if conf := vwt.get(CONF_LINK_BUTTON):
+            b = await button.new_button(_inherit_device(config, conf))
+            cg.add(b.set_climate(var))
+        if conf := vwt.get(CONF_UNLINK_BUTTON):
             b = await button.new_button(_inherit_device(config, conf))
             cg.add(b.set_climate(var))

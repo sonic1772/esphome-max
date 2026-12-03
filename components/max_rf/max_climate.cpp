@@ -23,7 +23,7 @@ void MaxClimate::setup() {
     this->vwt_linked_ = this->vwt_linked_pref_.load(&linked_addr) && linked_addr == this->vwt_address_;
     if (this->vwt_source_ != nullptr) {
       this->vwt_source_->add_on_state_callback([this](float v) {
-        if (std::isnan(v))
+        if (std::isnan(v) || !this->vwt_linked_)
           return;
         // Die Raumtemperatur im Thermostat-Element kommt jetzt vom Sensor
         this->current_temperature = v;
@@ -85,6 +85,26 @@ void MaxClimate::link_vwt() {
                         this->vwt_linked_pref_.save(&a);
                         // Gleich die erste Temperatur schicken
                         this->vwt_sent_once_ = false;
+                      });
+}
+
+void MaxClimate::unlink_vwt() {
+  if (this->vwt_address_ == 0)
+    return;
+  ESP_LOGI(TAG, "%06" PRIX32 ": löse Verknüpfung mit %06" PRIX32, this->address_, this->vwt_address_);
+  // Sofort aufhören zu senden, egal ob das Lösen bestätigt wird
+  this->vwt_linked_ = false;
+  uint32_t none = 0;
+  this->vwt_linked_pref_.save(&none);
+  this->parent_->send(this->address_, REMOVE_LINK_PARTNER,
+                      {uint8_t(this->vwt_address_ >> 16), uint8_t(this->vwt_address_ >> 8),
+                       uint8_t(this->vwt_address_), 0x03},
+                      true, true, 0x00, 0x00, 0, [this](bool ok) {
+                        if (ok) {
+                          ESP_LOGI(TAG, "%06" PRIX32 ": Verknüpfung gelöst", this->address_);
+                        } else {
+                          ESP_LOGW(TAG, "%06" PRIX32 ": Lösen nicht bestätigt", this->address_);
+                        }
                       });
 }
 
@@ -166,7 +186,7 @@ void MaxClimate::on_thermostat_info(const ThermostatInfo &info) {
   }
   this->target_temperature = info.target;
   if (!std::isnan(info.measured)) {
-    if (this->vwt_source_ == nullptr) {
+    if (this->vwt_source_ == nullptr || !this->vwt_linked_) {
       if (this->current_temperature != info.measured)
         this->measured_pref_.save(&info.measured);
       this->current_temperature = info.measured;

@@ -103,3 +103,5 @@ climate:
       interval: 5min
       link_button:
         name: "Mit Wandthermostat verknüpfen"   # einmal drücken
+      unlink_button:
+        name: "Verknüpfung lösen"              # Thermostat regelt wieder nach eigenem Fühler
