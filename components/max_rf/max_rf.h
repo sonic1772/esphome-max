@@ -3,6 +3,9 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/components/cc1101/cc1101.h"
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
 
 #include <vector>
 
@@ -55,6 +58,9 @@ class MaxRF : public Component, public cc1101::CC1101Listener {
   void on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) override;
 
   void set_summary_interval(uint32_t ms) { this->summary_interval_ms_ = ms; }
+#ifdef USE_TEXT_SENSOR
+  void set_last_message_text_sensor(text_sensor::TextSensor *s) { this->last_message_sensor_ = s; }
+#endif
   Trigger<uint32_t, uint32_t, uint8_t, std::vector<uint8_t>, float> *get_message_trigger() {
     return &this->message_trigger_;
   }
@@ -73,6 +79,9 @@ class MaxRF : public Component, public cc1101::CC1101Listener {
   uint32_t packets_ok_{0};
   uint32_t packets_short_{0};
   Trigger<uint32_t, uint32_t, uint8_t, std::vector<uint8_t>, float> message_trigger_;
+#ifdef USE_TEXT_SENSOR
+  text_sensor::TextSensor *last_message_sensor_{nullptr};
+#endif
 };
 
 }  // namespace esphome::max_rf

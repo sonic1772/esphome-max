@@ -57,3 +57,9 @@ cc1101:
 max_rf:
   cc1101_id: max_radio
   summary_interval: 10min
+
+# Jedes Telegramm als Text-Sensor in HA – der Verlauf ist das Mithör-Protokoll
+text_sensor:
+  - platform: max_rf
+    last_message:
+      name: "Letztes Telegramm"

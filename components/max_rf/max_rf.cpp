@@ -130,6 +130,9 @@ void MaxRF::dump_config() {
                 "eQ-3 MAX! (Stufe 1: nur mithören)\n"
                 "  Übersicht alle: %" PRIu32 " s",
                 this->summary_interval_ms_ / 1000);
+#ifdef USE_TEXT_SENSOR
+  LOG_TEXT_SENSOR("  ", "Letztes Telegramm", this->last_message_sensor_);
+#endif
 }
 
 SeenDevice *MaxRF::remember_(uint32_t address) {
@@ -293,6 +296,17 @@ void MaxRF::on_packet(const std::vector<uint8_t> &packet, float freq_offset, flo
         dev->device_type = 5;
     }
   }
+
+#ifdef USE_TEXT_SENSOR
+  if (this->last_message_sensor_ != nullptr) {
+    // Laufende Nummer vorne, damit auch zwei gleiche Telegramme hintereinander im HA-Verlauf landen.
+    // HA erlaubt höchstens 255 Zeichen pro Zustand.
+    char line[256];
+    snprintf(line, sizeof(line), "#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src,
+             dst, type_name(type), rssi, decoded[0] ? " | " : "", decoded, raw);
+    this->last_message_sensor_->publish_state(line);
+  }
+#endif
 
   std::vector<uint8_t> payload_vec(payload, payload + payload_len);
   this->message_trigger_.trigger(src, dst, type, payload_vec, rssi);

@@ -82,6 +82,19 @@ Jedes Telegramm eine Zeile, z. B.:
 - Mit `logger: level: DEBUG` kommen die Nutzdaten zusätzlich als Hex.
 - Alle 10 Minuten (einstellbar mit `summary_interval`, `0s` = aus) eine Übersicht aller gehörten Geräte mit Anzahl, letztem Telegramm und RSSI.
 
+### In Home Assistant
+
+Optional schreibt die Komponente jedes Telegramm zusätzlich in einen Text-Sensor. Der Verlauf dieser Entität in HA ist dann das Mithör-Protokoll – praktisch zum Auswerten, ohne Log kopieren zu müssen:
+
+```yaml
+text_sensor:
+  - platform: max_rf
+    last_message:
+      name: "Letztes Telegramm"
+```
+
+Beispiel-Zustand: `#42 1A2B3C>123456 ThermostatState -71dBm | Modus auto, Ventil 12 %, Soll 21.0 °C, Ist 20.4 °C | 18 0C 2A 00 CC`
+
 Hinweis: Die Ist-Temperatur in `ThermostatState` ist vorläufig ausgewertet. Bitte mit den Werten in eq3_max vergleichen.
 
 Heizkörperthermostate melden sich nur alle paar Minuten von selbst. Schneller geht es, wenn man am Thermostat kurz die Temperatur verstellt oder in eq3_max einen Befehl schickt – dann sieht man Befehl und Antwort (`SetTemperature` → `Ack`).
