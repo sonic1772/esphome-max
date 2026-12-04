@@ -34,7 +34,6 @@ CONFIG_SCHEMA = (
             ): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(single=True),
             # Schnittstelle für die Begleit-Integration in HA (Aktionen max_* und Ereignisse esphome.max_rf_*).
-            # In HA bei der ESPHome-Integration „Gerät darf Home-Assistant-Aktionen ausführen“ einschalten.
             cv.Optional(CONF_API_BRIDGE, default=False): cv.boolean,
             cv.GenerateID(CONF_BRIDGE_ID): cv.declare_id(MaxApiBridge),
         }

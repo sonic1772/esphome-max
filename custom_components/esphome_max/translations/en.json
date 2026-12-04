@@ -1,0 +1,71 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MAX!-Funkbrücke auswählen",
+        "description": "ESPHome-Geräte mit `api_bridge: true` unter `max_rf:`.",
+        "data": {"service_prefix": "Funkbrücke"}
+      }
+    },
+    "abort": {
+      "no_bridge": "Keine Funkbrücke gefunden. Im ESP unter max_rf: `api_bridge: true` setzen, installieren und warten, bis er online ist.",
+      "already_configured": "Diese Funkbrücke ist schon eingerichtet."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "device_temperature": {"name": "Temperatur am Gerät"},
+      "valve": {"name": "Ventil"},
+      "rssi": {"name": "Empfang"}
+    },
+    "number": {
+      "comfort_temperature": {"name": "Komforttemperatur"},
+      "eco_temperature": {"name": "Eco-Temperatur"},
+      "temperature_offset": {"name": "Temperatur-Offset"},
+      "window_open_temperature": {"name": "Fenster-auf-Temperatur"},
+      "window_open_duration": {"name": "Fenster-auf-Dauer"},
+      "boost_duration": {"name": "Boost-Dauer"},
+      "boost_valve": {"name": "Boost-Ventilstellung"}
+    },
+    "button": {
+      "status": {"name": "Status abfragen"},
+      "send_settings": {"name": "Einstellungen senden"},
+      "send_time": {"name": "Uhrzeit senden"}
+    },
+    "switch": {
+      "display_actual": {"name": "Ist-Temperatur anzeigen"}
+    }
+  },
+  "services": {
+    "pair": {
+      "name": "Anlernen",
+      "description": "Öffnet an der Funkbrücke ein Anlernfenster. Danach am Gerät Boost > 3 s halten.",
+      "fields": {"seconds": {"name": "Dauer", "description": "Sekunden (10–300)"}, "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}}
+    },
+    "forget": {
+      "name": "Gerät entfernen",
+      "description": "Entfernt ein Gerät aus der Integration und der Geräteliste der Funkbrücke (am Gerät selbst ändert sich nichts).",
+      "fields": {"address": {"name": "Adresse", "description": "Hex, z. B. 08FD79"}, "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}}
+    },
+    "virtual_wall_thermostat": {
+      "name": "Virtuelles Wandthermostat",
+      "description": "Raumtemperatur eines Sensors ans Heizkörperthermostat schicken. Ohne virtuelle Adresse/Sensor wird es entfernt.",
+      "fields": {
+        "address": {"name": "Heizkörperthermostat", "description": "Adresse, z. B. 08FD79"},
+        "virtual_address": {"name": "Virtuelle Adresse", "description": "Eigene, eindeutige Adresse, z. B. 4D4201"},
+        "entity_id": {"name": "Temperatursensor", "description": "Sensor mit der Raumtemperatur"},
+        "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}
+      }
+    },
+    "virtual_window_contact": {
+      "name": "Virtueller Fensterkontakt",
+      "description": "Kontakt (an = offen) als MAX!-Fensterkontakt ans Heizkörperthermostat melden. Ohne virtuelle Adresse/Kontakt wird er entfernt.",
+      "fields": {
+        "address": {"name": "Heizkörperthermostat", "description": "Adresse, z. B. 08FD79"},
+        "virtual_address": {"name": "Virtuelle Adresse", "description": "Eigene, eindeutige Adresse, z. B. 4D4301"},
+        "entity_id": {"name": "Kontakt", "description": "binary_sensor, an = offen"},
+        "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}
+      }
+    }
+  }
+}

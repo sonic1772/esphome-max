@@ -1,0 +1,491 @@
+"""Verbindung zur ESPHome-Funkbrücke und Gerätelogik."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+import logging
+import time
+from typing import Any
+import uuid
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_DEVICE_ID, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from . import protocol as P
+from .const import (
+    CONF_SERVICE_PREFIX,
+    DEFAULT_SETTINGS,
+    DOMAIN,
+    EVENT_DEVICES,
+    EVENT_MESSAGE,
+    EVENT_PAIRED,
+    EVENT_TX,
+    RADIATOR_TYPES,
+    SIGNAL_NEW_DEVICE,
+    SIGNAL_UPDATE,
+    TYPE_NAMES,
+    TYPE_WALL,
+    VWT_DELTA,
+    VWT_INTERVAL_S,
+    VWT_MIN_GAP_S,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+
+
+def fmt(address: int) -> str:
+    return f"{address:06X}"
+
+
+@dataclass
+class MaxDevice:
+    """Ein angelerntes Gerät und sein letzter bekannter Zustand."""
+
+    address: int
+    device_type: int
+    serial: str = ""
+    name: str | None = None
+    settings: dict = field(default_factory=lambda: dict(DEFAULT_SETTINGS))
+    # Virtuelles Wandthermostat / virtueller Fensterkontakt: {"address": int, "entity_id": str, "linked": bool}
+    vwt: dict | None = None
+    vwc: dict | None = None
+    # Laufzeit
+    state: P.DeviceState = field(default_factory=P.DeviceState)
+    rssi: float | None = None
+    last_seen: float | None = None
+
+    @property
+    def is_radiator(self) -> bool:
+        return self.device_type in RADIATOR_TYPES
+
+    @property
+    def is_wall(self) -> bool:
+        return self.device_type == TYPE_WALL
+
+    @property
+    def display_name(self) -> str:
+        return self.name or f"{TYPE_NAMES.get(self.device_type, 'MAX!')} {fmt(self.address)}"
+
+    def to_store(self) -> dict:
+        return {
+            "address": self.address,
+            "device_type": self.device_type,
+            "serial": self.serial,
+            "name": self.name,
+            "settings": self.settings,
+            "vwt": self.vwt,
+            "vwc": self.vwc,
+        }
+
+    @classmethod
+    def from_store(cls, d: dict) -> MaxDevice:
+        settings = dict(DEFAULT_SETTINGS)
+        settings.update(d.get("settings") or {})
+        return cls(
+            address=d["address"],
+            device_type=d["device_type"],
+            serial=d.get("serial", ""),
+            name=d.get("name"),
+            settings=settings,
+            vwt=d.get("vwt"),
+            vwc=d.get("vwc"),
+        )
+
+
+class MaxHub:
+    """Spricht über die ESPHome-Aktionen max_* mit der Funkbrücke."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.prefix: str = entry.data[CONF_SERVICE_PREFIX]
+        self.store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self.devices: dict[int, MaxDevice] = {}
+        self.bridge_device_id: str | None = None
+        self.bridge_address: int | None = None
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._vwt_unsubs: dict[int, list[CALLBACK_TYPE]] = {}
+        self._vwt_last: dict[int, tuple[float, float]] = {}
+        self._tx_waiters: dict[str, Callable[[str], None]] = {}
+
+    # ------------------------------------------------------------------ Start / Stopp
+
+    async def async_setup(self) -> None:
+        data = await self.store.async_load() or {}
+        self.bridge_device_id = data.get("bridge_device_id")
+        for d in data.get("devices", []):
+            dev = MaxDevice.from_store(d)
+            self.devices[dev.address] = dev
+
+        bus = self.hass.bus
+        self._unsubs.append(bus.async_listen(EVENT_MESSAGE, self._on_message))
+        self._unsubs.append(bus.async_listen(EVENT_PAIRED, self._on_paired))
+        self._unsubs.append(bus.async_listen(EVENT_DEVICES, self._on_devices))
+        self._unsubs.append(bus.async_listen(EVENT_TX, self._on_tx))
+
+        # Liste der angelernten Geräte vom ESP holen; virtuelle Adressen erneut anmelden
+        await self.async_call("max_list", {})
+        for dev in self.devices.values():
+            self._setup_virtual(dev)
+
+    async def async_unload(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        for subs in self._vwt_unsubs.values():
+            for unsub in subs:
+                unsub()
+        self._vwt_unsubs.clear()
+
+    async def async_save(self) -> None:
+        await self.store.async_save(
+            {
+                "bridge_device_id": self.bridge_device_id,
+                "devices": [d.to_store() for d in self.devices.values()],
+            }
+        )
+
+    # ------------------------------------------------------------------ ESP-Aktionen
+
+    async def async_call(self, action: str, data: dict[str, Any]) -> None:
+        service = f"{self.prefix}_{action}"
+        if not self.hass.services.has_service("esphome", service):
+            _LOGGER.warning("Aktion esphome.%s nicht gefunden – ist api_bridge: true gesetzt und der ESP online?", service)
+            return
+        await self.hass.services.async_call("esphome", service, data, blocking=False)
+
+    async def async_send(
+        self,
+        dst: int,
+        msg_type: int,
+        payload: bytes = b"",
+        *,
+        wake: bool = True,
+        src: int | None = None,
+        on_result: Callable[[str], None] | None = None,
+    ) -> None:
+        token = uuid.uuid4().hex[:8]
+        if on_result is not None:
+            self._tx_waiters[token] = on_result
+        await self.async_call(
+            "max_send",
+            {
+                "dst": fmt(dst),
+                "type": msg_type,
+                "payload": payload.hex().upper(),
+                "wake": wake,
+                "src": fmt(src) if src else "",
+                "token": token,
+            },
+        )
+
+    # ------------------------------------------------------------------ Ereignisse vom ESP
+
+    def _from_our_bridge(self, event: Event) -> bool:
+        dev_id = event.data.get(ATTR_DEVICE_ID)
+        if self.bridge_device_id is None:
+            return True  # noch nicht zugeordnet – wird mit max_rf_devices festgelegt
+        return dev_id == self.bridge_device_id
+
+    @callback
+    def _on_devices(self, event: Event) -> None:
+        # Antwort auf max_list – damit wissen wir, von welchem ESPHome-Gerät die Ereignisse kommen
+        if self.bridge_device_id is None and event.data.get(ATTR_DEVICE_ID):
+            self.bridge_device_id = event.data[ATTR_DEVICE_ID]
+        if not self._from_our_bridge(event):
+            return
+        try:
+            self.bridge_address = int(event.data.get("address", "0"), 16)
+        except ValueError:
+            pass
+        changed = False
+        for item in filter(None, event.data.get("paired", "").split(",")):
+            parts = item.split(":")
+            try:
+                address = int(parts[0], 16)
+                dtype = int(parts[1]) if len(parts) > 1 else 1
+            except ValueError:
+                continue
+            serial = parts[2] if len(parts) > 2 else ""
+            if address not in self.devices:
+                self._add_device(address, dtype, serial)
+                changed = True
+        if changed or self.bridge_device_id:
+            self.hass.async_create_task(self.async_save())
+
+    @callback
+    def _on_paired(self, event: Event) -> None:
+        if not self._from_our_bridge(event):
+            return
+        try:
+            address = int(event.data["address"], 16)
+            dtype = int(event.data.get("device_type", "1"))
+        except (KeyError, ValueError):
+            return
+        serial = event.data.get("serial", "")
+        dev = self.devices.get(address)
+        if dev is None:
+            dev = self._add_device(address, dtype, serial)
+        else:
+            dev.serial = serial or dev.serial
+        _LOGGER.info("MAX!-Gerät %s angelernt (%s, %s)", fmt(address), TYPE_NAMES.get(dtype), serial)
+        self.hass.async_create_task(self.async_save())
+        # Nach dem Anlernen die gespeicherten Einstellungen schicken
+        if dev.is_radiator:
+            self.hass.async_create_task(self.async_send_settings(address))
+
+    @callback
+    def _on_tx(self, event: Event) -> None:
+        if not self._from_our_bridge(event):
+            return
+        cb = self._tx_waiters.pop(event.data.get("token", ""), None)
+        if cb is not None:
+            cb(event.data.get("result", ""))
+
+    @callback
+    def _on_message(self, event: Event) -> None:
+        if not self._from_our_bridge(event):
+            return
+        try:
+            src = int(event.data["src"], 16)
+            dst = int(event.data["dst"], 16)
+            msg_type = int(event.data["type"])
+            payload = bytes.fromhex(event.data.get("payload", ""))
+            rssi = float(event.data.get("rssi", "nan"))
+        except (KeyError, ValueError):
+            return
+        dev = self.devices.get(src)
+        if dev is None:
+            return
+        dev.rssi = rssi
+        dev.last_seen = time.time()
+        new = P.decode(dev.device_type, msg_type, payload)
+        if new is not None:
+            # Fensterkontakt sendet ShutterContactState; Thermostat an sein WT sendet SetTemperature
+            if msg_type == P.SET_TEMPERATURE and not self._is_ours(dst):
+                new = None  # Befehl eines anderen Geräts an dieses – kein Zustand
+        if new is not None:
+            for key, value in vars(new).items():
+                if value is not None:
+                    setattr(dev.state, key, value)
+        self._signal(src)
+
+    def _is_ours(self, address: int) -> bool:
+        if address == self.bridge_address:
+            return True
+        return any(
+            (d.vwt and d.vwt.get("address") == address) or (d.vwc and d.vwc.get("address") == address)
+            for d in self.devices.values()
+        )
+
+    # ------------------------------------------------------------------ Geräte
+
+    def _add_device(self, address: int, dtype: int, serial: str) -> MaxDevice:
+        dev = MaxDevice(address=address, device_type=dtype, serial=serial)
+        self.devices[address] = dev
+        async_dispatcher_send(self.hass, SIGNAL_NEW_DEVICE.format(entry_id=self.entry.entry_id), dev)
+        return dev
+
+    @callback
+    def _signal(self, address: int) -> None:
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(entry_id=self.entry.entry_id, address=address))
+
+    def device_info(self, dev: MaxDevice) -> dr.DeviceInfo:
+        return dr.DeviceInfo(
+            identifiers={(DOMAIN, fmt(dev.address))},
+            name=dev.display_name,
+            manufacturer="eQ-3",
+            model=TYPE_NAMES.get(dev.device_type, "MAX!"),
+            serial_number=dev.serial or None,
+        )
+
+    @callback
+    def link_via_bridge(self, dev: MaxDevice) -> None:
+        """Gerät in HA als „verbunden über“ die Funkbrücke eintragen."""
+        if not self.bridge_device_id:
+            return
+        reg = dr.async_get(self.hass)
+        entry = reg.async_get_device(identifiers={(DOMAIN, fmt(dev.address))})
+        if entry is not None and entry.via_device_id != self.bridge_device_id:
+            reg.async_update_device(entry.id, via_device_id=self.bridge_device_id)
+
+    async def async_pair(self, seconds: int = 60) -> None:
+        await self.async_call("max_pair", {"seconds": seconds})
+
+    async def async_forget(self, address: int) -> None:
+        dev = self.devices.pop(address, None)
+        if dev is not None:
+            self._teardown_virtual(dev, remove=True)
+        await self.async_call("max_forget", {"address": fmt(address)})
+        await self.async_save()
+
+    # ------------------------------------------------------------------ Befehle
+
+    async def async_set_temperature(self, address: int, mode: int, temperature: float) -> None:
+        dev = self.devices[address]
+        await self.async_send(address, P.SET_TEMPERATURE, P.set_temperature(mode, temperature))
+        # Optimistisch übernehmen, die Quittung bestätigt
+        dev.state.mode = mode
+        if temperature > 0:
+            dev.state.target = temperature
+        self._signal(address)
+
+    async def async_comfort(self, address: int) -> None:
+        await self.async_send(address, P.SET_COMFORT_TEMPERATURE)
+
+    async def async_eco(self, address: int) -> None:
+        await self.async_send(address, P.SET_ECO_TEMPERATURE)
+
+    async def async_wakeup(self, address: int) -> None:
+        await self.async_send(address, P.WAKE_UP, b"\x3f")
+
+    async def async_send_settings(self, address: int) -> None:
+        dev = self.devices[address]
+        if not dev.is_radiator:
+            _LOGGER.warning("Einstellungen gibt es bisher nur für Heizkörperthermostate")
+            return
+        await self.async_send(address, P.CONFIG_TEMPERATURES, P.config_temperatures(dev.settings))
+        await self.async_send(address, P.CONFIG_VALVE, P.config_valve(dev.settings))
+
+    async def async_update_setting(self, address: int, key: str, value: float) -> None:
+        dev = self.devices[address]
+        dev.settings[key] = value
+        await self.async_save()
+        await self.async_send_settings(address)
+
+    async def async_display_actual(self, address: int, actual: bool) -> None:
+        await self.async_send(address, P.SET_DISPLAY_ACTUAL_TEMPERATURE, b"\x04" if actual else b"\x00")
+
+    async def async_send_time(self, address: int) -> None:
+        await self.async_send(address, P.TIME_INFORMATION, P.time_information(dt_util.now()), wake=False)
+
+    # ------------------------------------------------------------------ Virtuelles Wandthermostat / Fensterkontakt
+
+    async def async_configure_vwt(self, address: int, vwt_address: int | None, entity_id: str | None) -> None:
+        """Virtuelles Wandthermostat einrichten (oder mit None entfernen) und verknüpfen."""
+        dev = self.devices[address]
+        old = dev.vwt
+        if old:
+            self._teardown_virtual(dev, which="vwt")
+            if old.get("linked"):
+                await self.async_send(address, P.REMOVE_LINK_PARTNER, P.link_partner(old["address"], 3))
+            await self.async_call("max_remove_virtual", {"address": fmt(old["address"])})
+        dev.vwt = None
+        if vwt_address and entity_id:
+            dev.vwt = {"address": vwt_address, "entity_id": entity_id, "linked": False}
+            await self.async_call("max_add_virtual", {"address": fmt(vwt_address)})
+
+            def done(result: str) -> None:
+                if result == "acked" and dev.vwt:
+                    dev.vwt["linked"] = True
+                    self.hass.async_create_task(self.async_save())
+                    self._setup_virtual(dev)
+                    self.hass.async_create_task(self._async_vwt_tick(dev, force=True))
+                    self._signal(address)
+
+            await self.async_send(address, P.ADD_LINK_PARTNER, P.link_partner(vwt_address, 3), on_result=done)
+        await self.async_save()
+        self._signal(address)
+
+    async def async_configure_vwc(self, address: int, vwc_address: int | None, entity_id: str | None) -> None:
+        """Virtuellen Fensterkontakt einrichten (oder mit None entfernen) und verknüpfen."""
+        dev = self.devices[address]
+        old = dev.vwc
+        if old:
+            self._teardown_virtual(dev, which="vwc")
+            if old.get("linked"):
+                await self.async_send(address, P.REMOVE_LINK_PARTNER, P.link_partner(old["address"], 4))
+            await self.async_call("max_remove_virtual", {"address": fmt(old["address"])})
+        dev.vwc = None
+        if vwc_address and entity_id:
+            dev.vwc = {"address": vwc_address, "entity_id": entity_id, "linked": False}
+            await self.async_call("max_add_virtual", {"address": fmt(vwc_address)})
+
+            def done(result: str) -> None:
+                if result == "acked" and dev.vwc:
+                    dev.vwc["linked"] = True
+                    self.hass.async_create_task(self.async_save())
+                    self._setup_virtual(dev)
+                    self.hass.async_create_task(self._async_vwc_send(dev))
+
+            await self.async_send(address, P.ADD_LINK_PARTNER, P.link_partner(vwc_address, 4), on_result=done)
+        await self.async_save()
+
+    def room_temperature(self, dev: MaxDevice) -> float | None:
+        """Raumtemperatur: vom Sensor des virtuellen Wandthermostats, sonst vom Gerät."""
+        if dev.vwt and dev.vwt.get("linked"):
+            st = self.hass.states.get(dev.vwt["entity_id"])
+            if st is not None and st.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+                try:
+                    return float(st.state)
+                except ValueError:
+                    pass
+        return dev.state.measured
+
+    def _setup_virtual(self, dev: MaxDevice) -> None:
+        self._teardown_virtual(dev)
+        subs: list[CALLBACK_TYPE] = []
+        if dev.vwt and dev.vwt.get("linked"):
+
+            async def _interval(_now) -> None:
+                await self._async_vwt_tick(dev, force=True)
+
+            @callback
+            def _changed(_event) -> None:
+                self.hass.async_create_task(self._async_vwt_tick(dev, force=False))
+                self._signal(dev.address)
+
+            subs.append(async_track_time_interval(self.hass, _interval, timedelta(seconds=VWT_INTERVAL_S)))
+            subs.append(async_track_state_change_event(self.hass, [dev.vwt["entity_id"]], _changed))
+        if dev.vwc and dev.vwc.get("linked"):
+
+            @callback
+            def _contact(_event) -> None:
+                self.hass.async_create_task(self._async_vwc_send(dev))
+
+            subs.append(async_track_state_change_event(self.hass, [dev.vwc["entity_id"]], _contact))
+        if subs:
+            self._vwt_unsubs[dev.address] = subs
+
+    def _teardown_virtual(self, dev: MaxDevice, which: str | None = None, remove: bool = False) -> None:
+        for unsub in self._vwt_unsubs.pop(dev.address, []):
+            unsub()
+
+    async def _async_vwt_tick(self, dev: MaxDevice, force: bool) -> None:
+        if not (dev.vwt and dev.vwt.get("linked")):
+            return
+        temp = self.room_temperature(dev)
+        desired = dev.state.target
+        if temp is None or desired is None:
+            return
+        now = time.monotonic()
+        last_t, last_ts = self._vwt_last.get(dev.address, (None, 0.0))
+        if not force:
+            if last_t is not None and abs(temp - last_t) < VWT_DELTA:
+                return
+            if now - last_ts < VWT_MIN_GAP_S:
+                return
+        self._vwt_last[dev.address] = (temp, now)
+        await self.async_send(
+            dev.address, P.WALL_THERMOSTAT_CONTROL, P.wall_thermostat_control(desired, temp), src=dev.vwt["address"]
+        )
+
+    async def _async_vwc_send(self, dev: MaxDevice) -> None:
+        if not (dev.vwc and dev.vwc.get("linked")):
+            return
+        st = self.hass.states.get(dev.vwc["entity_id"])
+        if st is None or st.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return
+        await self.async_send(
+            dev.address, P.SHUTTER_CONTACT_STATE, P.shutter_contact(st.state == STATE_ON), src=dev.vwc["address"]
+        )

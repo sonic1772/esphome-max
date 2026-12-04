@@ -1,0 +1,13 @@
+{
+  "domain": "esphome_max",
+  "name": "eQ-3 MAX! (ESPHome)",
+  "codeowners": ["@sonic1772"],
+  "config_flow": true,
+  "dependencies": ["esphome"],
+  "documentation": "https://github.com/sonic1772/esphome-max",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/sonic1772/esphome-max/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

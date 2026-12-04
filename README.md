@@ -150,6 +150,18 @@ max_rf:
 
 Verfügbare Variablen: `src`, `dst` (uint32), `type` (uint8), `payload` (std::vector<uint8_t>), `rssi` (float).
 
+## Begleit-Integration (Home Assistant, über HACS)
+
+Mit `api_bridge: true` unter `max_rf:` stellt der ESP Aktionen (`max_send`, `max_pair`, …) und Ereignisse (`esphome.max_rf_*`) bereit. Die Integration **eQ-3 MAX! (ESPHome)** in `custom_components/esphome_max` nutzt das: Die Gerätelogik liegt in HA, der ESP kümmert sich um Funk, Timing, Quittungen und Sendezeit.
+
+- Angelernte Geräte erscheinen **ohne Neukompilieren** als eigene Geräte (Thermostat, Temperatur am Gerät, Ventil, Empfang, Batterie, Einstellungen, Tasten).
+- Einstellungen und virtuelle Geräte speichert HA.
+- Aktionen: `esphome_max.pair`, `esphome_max.forget`, `esphome_max.virtual_wall_thermostat`, `esphome_max.virtual_window_contact`.
+
+Installation: In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) hinzufügen, installieren, HA neu starten, Integration „eQ-3 MAX! (ESPHome)“ hinzufügen und die Funkbrücke auswählen.
+
+Stand: erste Version, ungetestet am echten System. Eine eigene Seite in der Seitenleiste folgt.
+
 ## Quellen
 
 - culfw `rf_moritz.c` (Funkparameter)

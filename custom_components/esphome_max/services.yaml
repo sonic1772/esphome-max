@@ -1,0 +1,58 @@
+pair:
+  fields:
+    seconds:
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 300
+          unit_of_measurement: s
+    entry_id:
+      selector:
+        config_entry:
+          integration: esphome_max
+forget:
+  fields:
+    address:
+      required: true
+      selector:
+        text:
+    entry_id:
+      selector:
+        config_entry:
+          integration: esphome_max
+virtual_wall_thermostat:
+  fields:
+    address:
+      required: true
+      selector:
+        text:
+    virtual_address:
+      selector:
+        text:
+    entity_id:
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+    entry_id:
+      selector:
+        config_entry:
+          integration: esphome_max
+virtual_window_contact:
+  fields:
+    address:
+      required: true
+      selector:
+        text:
+    virtual_address:
+      selector:
+        text:
+    entity_id:
+      selector:
+        entity:
+          domain: binary_sensor
+    entry_id:
+      selector:
+        config_entry:
+          integration: esphome_max
