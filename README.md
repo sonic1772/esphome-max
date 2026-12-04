@@ -11,7 +11,7 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 | 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, getestet** |
 | 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **funktioniert (erster Test 03.12.2026)** |
 | 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | **in Arbeit, ungetestet** |
-| 4 | Einstellungen (Komfort, Eco, Offset, Fenster-auf, Boost, Entkalkung, Min/Max) **in Arbeit, ungetestet**; Fensterkontakte (echt/virtuell), Wandthermostate | geplant |
+| 4 | Einstellungen (Komfort, Eco, Offset, Fenster-auf, Boost, Entkalkung, Min/Max), virtuelle Fensterkontakte, echte Fensterkontakte (mithören), Wandthermostate (Steuern, Verknüpfen, Anzeige Ist/Soll) | **programmiert, ungetestet** |
 | 5 | Begleit-Integration (HACS) mit eigener Seitenleisten-Seite: Geräte werden zur Laufzeit angelegt (kein Neukompilieren), Anlernen, Sensoren per Auswahl verknüpfen. Der ESP speichert dafür bereits die Liste der angelernten Geräte | geplant |
 
 Seit Stufe 2 bringt die Komponente einen eigenen CC1101-Treiber mit (Registerwerte wie culfw `rf_moritz`). Der `cc1101:`-Block der offiziellen ESPHome-Komponente wird nicht mehr gebraucht – die Pins stehen direkt unter `max_rf:`. Grund: Für schlafende Thermostate braucht es eine 1 s lange Präambel („Weckruf“), das kann die offizielle Komponente nicht.
@@ -30,6 +30,16 @@ Statt des Fühlers am Heizkörper regelt das Thermostat nach einem beliebigen Se
 2. Einmal „Mit Wandthermostat verknüpfen“ drücken – der ESP schickt `AddLinkPartner` an das Thermostat und merkt sich die Verknüpfung.
 3. Ab dann geht alle 5 Minuten (und bei Änderungen ab 0,2 K, höchstens einmal pro Minute) `WallThermostatControl` mit Soll- und Ist-Temperatur ans Thermostat. Kosten: rund 13 s Sendezeit pro Stunde.
 4. Meldet das Thermostat eine neue Solltemperatur an „sein“ Wandthermostat (jemand dreht am Rad, Wochenprogramm), quittiert der ESP sofort für die virtuelle Adresse.
+
+### Fensterkontakte
+
+**Virtuell** (z. B. Zigbee-Kontakt): am Heizkörper-`climate` unter `virtual_window_contact:` eigene Adresse + `contact_source` (binary_sensor, an = offen). Einmal „Mit Fensterkontakt verknüpfen“ drücken – danach schickt der ESP bei jeder Änderung `ShutterContactState` ans Thermostat, das dann auf die Fenster-auf-Temperatur geht.
+
+**Echt** (MAX!-Fensterkontakt): `binary_sensor: - platform: max_rf, address: …` – hört nur mit und funktioniert auch, wenn der Kontakt an einer anderen Zentrale hängt.
+
+### Wandthermostate
+
+`climate` mit `type: wall_thermostat`. Steuern wie beim Heizkörper, dazu `linked_thermostats:` (Heizkörper im Raum) + `link_button` (verknüpft gegenseitig) und `display_actual_temperature` (Schalter Ist-/Soll-Anzeige). Einstellungen für Wandthermostate sind noch nicht umgesetzt.
 
 ### Anlernen
 

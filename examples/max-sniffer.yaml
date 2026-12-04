@@ -126,3 +126,32 @@ climate:
         name: "Mit Wandthermostat verknüpfen"   # einmal drücken
       unlink_button:
         name: "Verknüpfung lösen"              # Thermostat regelt wieder nach eigenem Fühler
+
+# --- Weitere Beispiele (auskommentiert) ---
+# Virtueller Fensterkontakt am Heizkörper (unter dem climate-Eintrag ergänzen):
+#    virtual_window_contact:
+#      address: 0x4D4301
+#      contact_source: kueche_fenster          # binary_sensor, an = offen
+#      link_button:
+#        name: "Mit Fensterkontakt verknüpfen"
+#      unlink_button:
+#        name: "Fensterkontakt lösen"
+#
+# Echter MAX!-Fensterkontakt (hört nur mit):
+# binary_sensor:
+#   - platform: max_rf
+#     name: "Wohnzimmer Tür"
+#     address: 0x094992
+#     battery_low:
+#       name: "Batterie"
+#
+# Wandthermostat:
+#  - platform: max_rf
+#    type: wall_thermostat
+#    name: "Wandthermostat Wohnzimmer"
+#    address: 0x094D0D
+#    linked_thermostats: [0x1A6AFD]
+#    link_button:
+#      name: "Mit Heizkörpern verknüpfen"
+#    display_actual_temperature:
+#      name: "Ist-Temperatur anzeigen"

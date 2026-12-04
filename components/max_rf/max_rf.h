@@ -67,6 +67,8 @@ class MaxDeviceListener {
   virtual void on_setpoint_report(uint8_t mode, float target) {}
   // Gerät wurde gerade an dieser Zentrale angelernt
   virtual void on_paired() {}
+  // Jedes Telegramm dieses Absenders (für Gerätetypen mit eigener Auswertung)
+  virtual void on_message(uint8_t type, uint32_t dst, const uint8_t *payload, size_t len) {}
 };
 
 // Ein Gerät, das wir gehört haben (nur für die Übersicht im Log)

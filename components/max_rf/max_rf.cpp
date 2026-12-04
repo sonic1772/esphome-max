@@ -1018,6 +1018,7 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
     if (l->get_max_address() != src)
       continue;
     l->on_seen(rssi);
+    l->on_message(type, dst, payload, payload_len);
     if (have_info)
       l->on_thermostat_info(info);
     // Meldung des Thermostats an sein (virtuelles) Wandthermostat

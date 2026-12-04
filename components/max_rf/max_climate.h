@@ -8,6 +8,9 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/button/button.h"
 #include "esphome/components/number/number.h"
+#ifdef USE_SWITCH
+#include "esphome/components/switch/switch.h"
+#endif
 
 namespace esphome::max_rf {
 
@@ -56,6 +59,14 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
  public:
   void set_parent(MaxRF *parent) { this->parent_ = parent; }
   void set_address(uint32_t address) { this->address_ = address; }
+  // true = echtes MAX!-Wandthermostat statt Heizkörperthermostat
+  void set_wall_thermostat(bool w) { this->is_wall_ = w; }
+  bool is_wall_thermostat() const { return this->is_wall_; }
+  // Wandthermostat: Heizkörperthermostate im selben Raum (werden beim Verknüpfen gegenseitig eingetragen)
+  void add_linked_thermostat(uint32_t a) { this->linked_thermostats_.push_back(a); }
+  void link_thermostats();
+  // Wandthermostat: Anzeige Ist- (true) oder Solltemperatur (false)
+  void set_display_actual(bool actual);
 
   void setup() override;
   void dump_config() override;
@@ -76,6 +87,13 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   void link_vwt();
   // Löst die Verknüpfung wieder (RemoveLinkPartner) – das Thermostat regelt dann nach seinem eigenen Fühler
   void unlink_vwt();
+
+  // Virtueller Fensterkontakt: eigene Funkadresse + Kontakt aus HA (z. B. Zigbee)
+  void set_vwc_address(uint32_t a) { this->vwc_address_ = a; }
+  void set_vwc_source(binary_sensor::BinarySensor *s) { this->vwc_source_ = s; }
+  void link_vwc();
+  void unlink_vwc();
+  void on_message(uint8_t type, uint32_t dst, const uint8_t *payload, size_t len) override;
 
   void set_temperature_sensor(sensor::Sensor *s) { this->temperature_sensor_ = s; }
   void set_valve_sensor(sensor::Sensor *s) { this->valve_sensor_ = s; }
@@ -99,6 +117,9 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   void control(const climate::ClimateCall &call) override;
   void send_set_temperature_(uint8_t max_mode, float temperature);
   void send_vwt_control_();
+  void send_vwc_state_();
+  void link_partner_(uint32_t target, uint32_t partner, uint8_t partner_type, bool add,
+                     std::function<void(bool)> done);
   std::vector<uint8_t> config_temperatures_payload_() const;
   std::vector<uint8_t> config_valve_payload_() const;
 
@@ -121,51 +142,62 @@ class MaxClimate : public climate::Climate, public Component, public MaxDeviceLi
   bool vwt_sent_once_{false};
   bool vwt_linked_{false};
   ESPPreferenceObject vwt_linked_pref_;
+
+  bool is_wall_{false};
+  std::vector<uint32_t> linked_thermostats_;
+
+  uint32_t vwc_address_{0};
+  binary_sensor::BinarySensor *vwc_source_{nullptr};
+  bool vwc_linked_{false};
+  bool vwc_pending_{false};
+  uint32_t vwc_boot_ms_{0};
+  ESPPreferenceObject vwc_linked_pref_;
   sensor::Sensor *temperature_sensor_{nullptr};
   sensor::Sensor *valve_sensor_{nullptr};
   sensor::Sensor *rssi_sensor_{nullptr};
   binary_sensor::BinarySensor *battery_low_sensor_{nullptr};
 };
 
-// Taste „Status abfragen“
-class MaxStatusButton : public button::Button {
- public:
-  void set_climate(MaxClimate *c) { this->climate_ = c; }
-
- protected:
-  void press_action() override { this->climate_->request_status(); }
-  MaxClimate *climate_{nullptr};
+// Tasten eines Thermostats
+enum MaxClimateAction : uint8_t {
+  ACTION_STATUS = 0,
+  ACTION_SEND_SETTINGS,
+  ACTION_LINK_VWT,
+  ACTION_UNLINK_VWT,
+  ACTION_LINK_VWC,
+  ACTION_UNLINK_VWC,
+  ACTION_LINK_THERMOSTATS,
 };
 
-// Taste „Einstellungen senden“
-class MaxSendSettingsButton : public button::Button {
+class MaxClimateButton : public button::Button {
  public:
   void set_climate(MaxClimate *c) { this->climate_ = c; }
+  void set_action(uint8_t a) { this->action_ = a; }
 
  protected:
-  void press_action() override { this->climate_->send_settings(); }
+  void press_action() override;
   MaxClimate *climate_{nullptr};
+  uint8_t action_{0};
 };
 
-// Taste „Verknüpfung lösen“
-class MaxUnlinkButton : public button::Button {
+#ifdef USE_SWITCH
+// Wandthermostat: Schalter „Ist-Temperatur anzeigen“ (merkt sich den Zustand)
+class MaxDisplaySwitch : public switch_::Switch, public Component {
  public:
   void set_climate(MaxClimate *c) { this->climate_ = c; }
+  void setup() override {
+    bool initial = this->get_initial_state_with_restore_mode().value_or(false);
+    this->publish_state(initial);
+  }
 
  protected:
-  void press_action() override { this->climate_->unlink_vwt(); }
+  void write_state(bool state) override {
+    this->climate_->set_display_actual(state);
+    this->publish_state(state);
+  }
   MaxClimate *climate_{nullptr};
 };
-
-// Taste „Mit Wandthermostat verknüpfen“
-class MaxLinkButton : public button::Button {
- public:
-  void set_climate(MaxClimate *c) { this->climate_ = c; }
-
- protected:
-  void press_action() override { this->climate_->link_vwt(); }
-  MaxClimate *climate_{nullptr};
-};
+#endif
 
 }  // namespace esphome::max_rf
 

@@ -15,7 +15,22 @@ static const float MAX_TEMP_MAX = 30.5f;  // gilt beim MAX! als „Ein“ (Venti
 
 void MaxClimate::setup() {
   this->parent_->register_device(this);
-  this->parent_->note_configured_device(this->address_, 1);
+  this->parent_->note_configured_device(this->address_, this->is_wall_ ? 3 : 1);
+  if (this->vwc_address_ != 0) {
+    this->parent_->add_virtual_address(this->vwc_address_);
+    this->vwc_linked_pref_ = this->make_entity_preference<uint32_t>(0x4D415643);
+    uint32_t linked_addr = 0;
+    this->vwc_linked_ = this->vwc_linked_pref_.load(&linked_addr) && linked_addr == this->vwc_address_;
+    this->vwc_boot_ms_ = millis();
+    // Nach dem Start einmal den aktuellen Zustand schicken
+    this->vwc_pending_ = this->vwc_linked_;
+    if (this->vwc_source_ != nullptr) {
+      this->vwc_source_->add_on_state_callback([this](bool) {
+        if (this->vwc_linked_)
+          this->vwc_pending_ = true;
+      });
+    }
+  }
   if (this->vwt_address_ != 0) {
     this->parent_->add_virtual_address(this->vwt_address_);
     // Gemerkt wird, mit welcher virtuellen Adresse das Thermostat verknüpft wurde
@@ -52,7 +67,7 @@ void MaxClimate::setup() {
 }
 
 void MaxClimate::dump_config() {
-  LOG_CLIMATE("", "MAX! Heizkörperthermostat", this);
+  LOG_CLIMATE("", this->is_wall_ ? "MAX! Wandthermostat" : "MAX! Heizkörperthermostat", this);
   ESP_LOGCONFIG(TAG, "  Adresse: %06" PRIX32, this->address_);
   if (this->vwt_address_ != 0) {
     ESP_LOGCONFIG(TAG,
@@ -61,6 +76,162 @@ void MaxClimate::dump_config() {
                   this->vwt_address_, this->vwt_linked_ ? "verknüpft" : "noch nicht verknüpft",
                   this->vwt_interval_ms_ / 1000);
   }
+  if (this->vwc_address_ != 0)
+    ESP_LOGCONFIG(TAG, "  Virtueller Fensterkontakt: %06" PRIX32 " (%s)", this->vwc_address_,
+                  this->vwc_linked_ ? "verknüpft" : "noch nicht verknüpft");
+  for (uint32_t t : this->linked_thermostats_)
+    ESP_LOGCONFIG(TAG, "  Heizkörper im Raum: %06" PRIX32, t);
+}
+
+void MaxClimateButton::press_action() {
+  switch (this->action_) {
+    case ACTION_STATUS:
+      this->climate_->request_status();
+      break;
+    case ACTION_SEND_SETTINGS:
+      this->climate_->send_settings();
+      break;
+    case ACTION_LINK_VWT:
+      this->climate_->link_vwt();
+      break;
+    case ACTION_UNLINK_VWT:
+      this->climate_->unlink_vwt();
+      break;
+    case ACTION_LINK_VWC:
+      this->climate_->link_vwc();
+      break;
+    case ACTION_UNLINK_VWC:
+      this->climate_->unlink_vwc();
+      break;
+    case ACTION_LINK_THERMOSTATS:
+      this->climate_->link_thermostats();
+      break;
+    default:
+      break;
+  }
+}
+
+void MaxClimate::link_partner_(uint32_t target, uint32_t partner, uint8_t partner_type, bool add,
+                               std::function<void(bool)> done) {
+  // AddLinkPartner / RemoveLinkPartner: Partneradresse (3 Bytes) + Gerätetyp
+  // (1 = Heizkörperthermostat, 3 = Wandthermostat, 4 = Fensterkontakt)
+  this->parent_->send(target, add ? ADD_LINK_PARTNER : REMOVE_LINK_PARTNER,
+                      {uint8_t(partner >> 16), uint8_t(partner >> 8), uint8_t(partner), partner_type}, true, true,
+                      0x00, 0x00, 0, std::move(done));
+}
+
+// ------------------------------------------------------------ Virtueller Fensterkontakt
+
+void MaxClimate::link_vwc() {
+  if (this->vwc_address_ == 0)
+    return;
+  ESP_LOGI(TAG, "%06" PRIX32 ": verknüpfe mit virtuellem Fensterkontakt %06" PRIX32, this->address_,
+           this->vwc_address_);
+  this->link_partner_(this->address_, this->vwc_address_, 0x04, true, [this](bool ok) {
+    if (!ok) {
+      ESP_LOGW(TAG, "%06" PRIX32 ": Verknüpfen mit Fensterkontakt fehlgeschlagen", this->address_);
+      return;
+    }
+    ESP_LOGI(TAG, "%06" PRIX32 ": mit Fensterkontakt %06" PRIX32 " verknüpft", this->address_, this->vwc_address_);
+    this->vwc_linked_ = true;
+    uint32_t a = this->vwc_address_;
+    this->vwc_linked_pref_.save(&a);
+    this->vwc_pending_ = true;
+  });
+}
+
+void MaxClimate::unlink_vwc() {
+  if (this->vwc_address_ == 0)
+    return;
+  this->vwc_linked_ = false;
+  this->vwc_pending_ = false;
+  uint32_t none = 0;
+  this->vwc_linked_pref_.save(&none);
+  this->link_partner_(this->address_, this->vwc_address_, 0x04, false, [this](bool ok) {
+    ESP_LOGI(TAG, "%06" PRIX32 ": Fensterkontakt %s", this->address_,
+             ok ? "gelöst" : "– Lösen nicht bestätigt");
+  });
+}
+
+void MaxClimate::send_vwc_state_() {
+  this->vwc_pending_ = false;
+  if (this->vwc_source_ == nullptr || !this->vwc_source_->has_state())
+    return;
+  bool open = this->vwc_source_->state;
+  // Wie ein echter MAX!-Fensterkontakt: 0x12 = offen, 0x10 = geschlossen
+  ESP_LOGI(TAG, "%06" PRIX32 " -> %06" PRIX32 ": Fenster %s", this->vwc_address_, this->address_,
+           open ? "offen" : "geschlossen");
+  this->parent_->send(this->address_, SHUTTER_CONTACT_STATE, {uint8_t(open ? 0x12 : 0x10)}, true, true, 0x00, 0x00,
+                      this->vwc_address_);
+}
+
+// ------------------------------------------------------------ Wandthermostat
+
+void MaxClimate::link_thermostats() {
+  if (!this->is_wall_ || this->linked_thermostats_.empty()) {
+    ESP_LOGW(TAG, "%06" PRIX32 ": keine Heizkörperthermostate zum Verknüpfen eingetragen", this->address_);
+    return;
+  }
+  for (uint32_t trv : this->linked_thermostats_) {
+    ESP_LOGI(TAG, "Verknüpfe Wandthermostat %06" PRIX32 " <-> Heizkörper %06" PRIX32, this->address_, trv);
+    this->link_partner_(trv, this->address_, 0x03, true, nullptr);
+    this->link_partner_(this->address_, trv, 0x01, true, nullptr);
+  }
+}
+
+void MaxClimate::set_display_actual(bool actual) {
+  if (!this->is_wall_)
+    return;
+  ESP_LOGI(TAG, "%06" PRIX32 ": Anzeige %s", this->address_, actual ? "Ist-Temperatur" : "Soll-Temperatur");
+  this->parent_->send(this->address_, SET_DISPLAY_ACTUAL_TEMPERATURE, {uint8_t(actual ? 0x04 : 0x00)});
+}
+
+void MaxClimate::on_message(uint8_t type, uint32_t dst, const uint8_t *p, size_t len) {
+  if (!this->is_wall_)
+    return;
+  float target = NAN, measured = NAN;
+  uint8_t bits = 0;
+  bool have = false;
+  if (type == WALL_THERMOSTAT_STATE && len >= 3) {
+    bits = p[0];
+    target = (p[2] & 0x7F) / 2.0f;
+    uint8_t idx = len >= 7 ? 6 : (len == 5 ? 4 : 0);
+    if (idx != 0)
+      measured = (((p[2] & 0x80) << 1) | p[idx]) / 10.0f;
+    have = true;
+  } else if (type == WALL_THERMOSTAT_CONTROL && len >= 2) {
+    // Das Wandthermostat schickt Soll/Ist an seine Heizkörper – Modus steht hier nicht drin
+    target = (p[0] & 0x7F) / 2.0f;
+    measured = (((p[0] & 0x80) << 1) | p[1]) / 10.0f;
+    bits = uint8_t(this->mode == climate::CLIMATE_MODE_AUTO ? 0 : 1);
+    have = true;
+  } else if (type == ACK && len >= 4 && p[0] == 0x01) {
+    // Quittung des Wandthermostats: Status-Bits, Anzeige, Soll
+    bits = p[1];
+    target = (p[3] & 0x7F) / 2.0f;
+    have = true;
+  }
+  if (!have)
+    return;
+  uint8_t mode = bits & 0x03;
+  if (mode == 0)
+    this->mode = climate::CLIMATE_MODE_AUTO;
+  else if (mode == 3)
+    this->preset = climate::CLIMATE_PRESET_BOOST;
+  else
+    this->mode = target <= MAX_TEMP_MIN ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
+  if (mode != 3 && this->preset == climate::CLIMATE_PRESET_BOOST)
+    this->preset = climate::CLIMATE_PRESET_NONE;
+  this->target_temperature = target;
+  if (!std::isnan(measured) && measured > 0.0f) {
+    this->current_temperature = measured;
+    if (this->temperature_sensor_ != nullptr)
+      this->temperature_sensor_->publish_state(measured);
+  }
+  if (this->battery_low_sensor_ != nullptr && type != WALL_THERMOSTAT_CONTROL)
+    this->battery_low_sensor_->publish_state(bits & 0x80);
+  this->action = this->mode == climate::CLIMATE_MODE_OFF ? climate::CLIMATE_ACTION_OFF : climate::CLIMATE_ACTION_IDLE;
+  this->publish_state();
 }
 
 void MaxClimate::link_vwt() {
@@ -217,6 +388,10 @@ std::vector<uint8_t> MaxClimate::config_valve_payload_() const {
 
 void MaxClimate::send_settings() {
   this->settings_dirty_ = false;
+  if (this->is_wall_) {
+    ESP_LOGW(TAG, "%06" PRIX32 ": Einstellungen für Wandthermostate sind noch nicht umgesetzt", this->address_);
+    return;
+  }
   ESP_LOGI(TAG,
            "%06" PRIX32 ": sende Einstellungen – Komfort %.1f, Eco %.1f, Offset %.1f, Fenster %.1f °C/%.0f min, "
            "Boost %.0f min/%.0f %%",
@@ -231,6 +406,9 @@ void MaxClimate::send_settings() {
 void MaxClimate::loop() {
   if (this->settings_dirty_ && millis() - this->settings_changed_ms_ >= 5000)
     this->send_settings();
+  // Fensterkontakt: Änderung schicken (nach dem Start erst nach 20 s, bis der HA-Sensor da ist)
+  if (this->vwc_pending_ && this->vwc_linked_ && millis() - this->vwc_boot_ms_ >= 20000)
+    this->send_vwc_state_();
   // Erst senden, wenn das Thermostat verknüpft ist – sonst ignoriert es die Telegramme und es kostet nur Sendezeit
   if (this->vwt_address_ == 0 || this->vwt_source_ == nullptr || !this->vwt_linked_)
     return;
@@ -269,6 +447,8 @@ climate::ClimateTraits MaxClimate::traits() {
 }
 
 void MaxClimate::on_thermostat_info(const ThermostatInfo &info) {
+  if (this->is_wall_)
+    return;  // Wandthermostate werten ihre Telegramme in on_message aus
   // MAX!-Modus -> HA
   if (info.mode == 0) {
     this->mode = climate::CLIMATE_MODE_AUTO;
