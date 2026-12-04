@@ -51,3 +51,7 @@ DEFAULT_SETTINGS = {
 VWT_INTERVAL_S = 300
 VWT_MIN_GAP_S = 60
 VWT_DELTA = 0.2
+
+# Virtueller Fensterkontakt: bei fehlender Quittung später erneut senden
+VWC_RETRIES = 3
+VWC_RETRY_S = 30

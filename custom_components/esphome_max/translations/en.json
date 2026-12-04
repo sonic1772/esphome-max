@@ -63,7 +63,7 @@
       "fields": {
         "address": {"name": "Heizkörperthermostat", "description": "Adresse, z. B. 08FD79"},
         "virtual_address": {"name": "Virtuelle Adresse", "description": "Eigene, eindeutige Adresse, z. B. 4D4301"},
-        "entity_id": {"name": "Kontakt", "description": "binary_sensor, an = offen"},
+        "entity_id": {"name": "Contacts", "description": "One or more binary_sensors (on = open). Open as soon as one is open; empty = remove"},
         "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}
       }
     }

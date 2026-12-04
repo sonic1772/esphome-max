@@ -52,6 +52,7 @@ virtual_window_contact:
       selector:
         entity:
           domain: binary_sensor
+          multiple: true
     entry_id:
       selector:
         config_entry:

@@ -136,6 +136,7 @@ def _virtual_schema(kind: str):
         vol.Optional("entry_id"): str,
         vol.Required("address"): str,
         vol.Optional("entity_id"): vol.Any(str, None),
+        vol.Optional("entity_ids"): vol.Any([str], None),
     }
 
 
@@ -146,7 +147,10 @@ async def _set_virtual(hass, connection, msg, base: int, which: str) -> None:
         connection.send_error(msg["id"], "not_found", "Gerät unbekannt")
         return
     dev = hub.devices[address]
-    entity_id = msg.get("entity_id")
+    if which == "vwc":
+        entity_id = msg.get("entity_ids") or ([msg["entity_id"]] if msg.get("entity_id") else [])
+    else:
+        entity_id = msg.get("entity_id")
     current = getattr(dev, which)
     if entity_id:
         # Bestehende virtuelle Adresse weiterverwenden, sonst die nächste freie nehmen

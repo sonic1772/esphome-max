@@ -126,4 +126,12 @@ def _register_services(hass: HomeAssistant) -> None:
         }
     )
     hass.services.async_register(DOMAIN, "virtual_wall_thermostat", virtual_wall_thermostat, virt)
-    hass.services.async_register(DOMAIN, "virtual_window_contact", virtual_window_contact, virt)
+    virt_contact = vol.Schema(
+        {
+            **base,
+            vol.Required("address"): _addr,
+            vol.Optional("virtual_address"): _addr,
+            vol.Optional("entity_id"): cv.entity_ids,  # ein oder mehrere Fensterkontakte
+        }
+    )
+    hass.services.async_register(DOMAIN, "virtual_window_contact", virtual_window_contact, virt_contact)

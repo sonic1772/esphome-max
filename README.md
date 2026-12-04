@@ -157,10 +157,11 @@ Mit `api_bridge: true` unter `max_rf:` stellt der ESP Aktionen (`max_send`, `max
 - Angelernte Geräte erscheinen **ohne Neukompilieren** als eigene Geräte (Thermostat, Temperatur am Gerät, Ventil, Empfang, Batterie, Einstellungen, Tasten).
 - Einstellungen und virtuelle Geräte speichert HA.
 - Aktionen: `esphome_max.pair`, `esphome_max.forget`, `esphome_max.virtual_wall_thermostat`, `esphome_max.virtual_window_contact`.
+- **Mehrere Fenster pro Raum:** Einem Heizkörper lassen sich beliebig viele Kontakte zuordnen. Sie ergeben zusammen *einen* virtuellen Fensterkontakt (eine Adresse, eine Verknüpfung): offen, sobald ein Fenster offen ist; zu, wenn alle zu sind. Gesendet wird nur, wenn sich dieser Gesamtzustand ändert. Fehlt die Quittung, wird bis zu 3-mal im Abstand von 30 s nachgesendet.
 
 Installation: In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) hinzufügen, installieren, HA neu starten, Integration „eQ-3 MAX! (ESPHome)“ hinzufügen und die Funkbrücke auswählen.
 
-**Seite „MAX! Heizung“ in der Seitenleiste** (nur für Administratoren): Funkbrücke mit Sendezeit und Anlernen-Taste, alle Geräte nach Bereichen mit Zustand, Name und Bereich direkt änderbar, Raumtemperatur-Sensor (virtuelles Wandthermostat) und Fensterkontakt per Auswahl verknüpfen – die virtuelle Adresse wird automatisch vergeben –, Tasten für Status/Einstellungen, letzte Telegramme.
+**Seite „MAX! Heizung“ in der Seitenleiste** (nur für Administratoren): Funkbrücke mit Sendezeit und Anlernen-Taste, alle Geräte nach Bereichen mit Zustand, Name und Bereich direkt änderbar, Raumtemperatur-Sensor (virtuelles Wandthermostat) und Fensterkontakte per Auswahl verknüpfen – die virtuelle Adresse wird automatisch vergeben –, Tasten für Status/Einstellungen, letzte Telegramme.
 
 Stand: ungetestet am echten System (in einer HA-Testumgebung mit simulierter Funkbrücke durchgespielt).
 

@@ -16,7 +16,11 @@ from homeassistant.const import ATTR_DEVICE_ID, STATE_ON, STATE_UNAVAILABLE, STA
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -34,6 +38,8 @@ from .const import (
     SIGNAL_UPDATE,
     TYPE_NAMES,
     TYPE_WALL,
+    VWC_RETRIES,
+    VWC_RETRY_S,
     VWT_DELTA,
     VWT_INTERVAL_S,
     VWT_MIN_GAP_S,
@@ -99,8 +105,26 @@ class MaxDevice:
             name=d.get("name"),
             settings=settings,
             vwt=d.get("vwt"),
-            vwc=d.get("vwc"),
+            vwc=_migrate_vwc(d.get("vwc")),
         )
+
+
+def _migrate_vwc(vwc: dict | None) -> dict | None:
+    """Ältere Speicherstände hatten nur einen Fensterkontakt (entity_id)."""
+    if not vwc:
+        return vwc
+    if "entity_ids" not in vwc:
+        eid = vwc.pop("entity_id", None)
+        vwc["entity_ids"] = [eid] if eid else []
+    return vwc
+
+
+def _as_list(value: str | list[str] | None) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [v for v in dict.fromkeys(value) if v]
 
 
 class MaxHub:
@@ -117,6 +141,8 @@ class MaxHub:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._vwt_unsubs: dict[int, list[CALLBACK_TYPE]] = {}
         self._vwt_last: dict[int, tuple[float, float]] = {}
+        self._vwc_last: dict[int, bool] = {}
+        self._vwc_retry: dict[int, CALLBACK_TYPE] = {}
         self._tx_waiters: dict[str, Callable[[str], None]] = {}
         # Letzte Telegramme für die Seite in der Seitenleiste
         self.log: deque[dict] = deque(maxlen=60)
@@ -150,6 +176,9 @@ class MaxHub:
             for unsub in subs:
                 unsub()
         self._vwt_unsubs.clear()
+        for unsub in self._vwc_retry.values():
+            unsub()
+        self._vwc_retry.clear()
 
     async def async_save(self) -> None:
         await self.store.async_save(
@@ -363,6 +392,7 @@ class MaxHub:
         dev = self.devices.pop(address, None)
         if dev is not None:
             self._teardown_virtual(dev, remove=True)
+            self._cancel_vwc_retry(address)
         await self.async_call("max_forget", {"address": fmt(address)})
         await self.async_save()
 
@@ -418,6 +448,7 @@ class MaxHub:
                 await self.async_send(address, P.REMOVE_LINK_PARTNER, P.link_partner(old["address"], 3))
             await self.async_call("max_remove_virtual", {"address": fmt(old["address"])})
         dev.vwt = None
+        self._setup_virtual(dev)  # Fensterkontakt-Abos wiederherstellen
         if vwt_address and entity_id:
             dev.vwt = {"address": vwt_address, "entity_id": entity_id, "linked": False}
             await self.async_call("max_add_virtual", {"address": fmt(vwt_address)})
@@ -434,18 +465,36 @@ class MaxHub:
         await self.async_save()
         self._signal(address)
 
-    async def async_configure_vwc(self, address: int, vwc_address: int | None, entity_id: str | None) -> None:
-        """Virtuellen Fensterkontakt einrichten (oder mit None entfernen) und verknüpfen."""
+    async def async_configure_vwc(
+        self, address: int, vwc_address: int | None, entity_ids: str | list[str] | None
+    ) -> None:
+        """Virtuellen Fensterkontakt einrichten (oder ohne Sensoren entfernen) und verknüpfen.
+
+        Mehrere Sensoren (mehrere Fenster im Raum) ergeben EINEN virtuellen Kontakt:
+        offen, sobald einer offen ist. Das spart Sendezeit und Verknüpfungsplätze.
+        """
         dev = self.devices[address]
+        sources = _as_list(entity_ids)
         old = dev.vwc
+        # Nur die Sensorliste ändert sich, Adresse bleibt und ist verknüpft → nicht neu verknüpfen
+        if old and sources and vwc_address == old["address"] and old.get("linked"):
+            old["entity_ids"] = sources
+            self._setup_virtual(dev)
+            await self.async_save()
+            await self._async_vwc_send(dev, force=True)
+            self._signal(address)
+            return
         if old:
-            self._teardown_virtual(dev, which="vwc")
+            self._teardown_virtual(dev)
+            self._cancel_vwc_retry(address)
+            self._vwc_last.pop(address, None)
             if old.get("linked"):
                 await self.async_send(address, P.REMOVE_LINK_PARTNER, P.link_partner(old["address"], 4))
             await self.async_call("max_remove_virtual", {"address": fmt(old["address"])})
         dev.vwc = None
-        if vwc_address and entity_id:
-            dev.vwc = {"address": vwc_address, "entity_id": entity_id, "linked": False}
+        self._setup_virtual(dev)  # Wandthermostat-Abos wiederherstellen
+        if vwc_address and sources:
+            dev.vwc = {"address": vwc_address, "entity_ids": sources, "linked": False}
             await self.async_call("max_add_virtual", {"address": fmt(vwc_address)})
 
             def done(result: str) -> None:
@@ -453,10 +502,29 @@ class MaxHub:
                     dev.vwc["linked"] = True
                     self.hass.async_create_task(self.async_save())
                     self._setup_virtual(dev)
-                    self.hass.async_create_task(self._async_vwc_send(dev))
+                    self.hass.async_create_task(self._async_vwc_send(dev, force=True))
+                    self._signal(address)
 
             await self.async_send(address, P.ADD_LINK_PARTNER, P.link_partner(vwc_address, 4), on_result=done)
         await self.async_save()
+        self._signal(address)
+
+    def vwc_open(self, dev: MaxDevice) -> bool | None:
+        """Zusammengefasster Fensterzustand: offen, sobald ein Sensor offen ist.
+
+        Sensoren ohne Zustand (unbekannt/nicht verfügbar) zählen nicht. None, wenn keiner einen Zustand hat.
+        """
+        if not dev.vwc:
+            return None
+        known = False
+        for eid in dev.vwc.get("entity_ids", []):
+            st = self.hass.states.get(eid)
+            if st is None or st.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+                continue
+            known = True
+            if st.state == STATE_ON:
+                return True
+        return False if known else None
 
     def room_temperature(self, dev: MaxDevice) -> float | None:
         """Raumtemperatur: vom Sensor des virtuellen Wandthermostats, sonst vom Gerät."""
@@ -490,7 +558,7 @@ class MaxHub:
             def _contact(_event) -> None:
                 self.hass.async_create_task(self._async_vwc_send(dev))
 
-            subs.append(async_track_state_change_event(self.hass, [dev.vwc["entity_id"]], _contact))
+            subs.append(async_track_state_change_event(self.hass, dev.vwc.get("entity_ids", []), _contact))
         if subs:
             self._vwt_unsubs[dev.address] = subs
 
@@ -517,12 +585,37 @@ class MaxHub:
             dev.address, P.WALL_THERMOSTAT_CONTROL, P.wall_thermostat_control(desired, temp), src=dev.vwt["address"]
         )
 
-    async def _async_vwc_send(self, dev: MaxDevice) -> None:
+    def _cancel_vwc_retry(self, address: int) -> None:
+        unsub = self._vwc_retry.pop(address, None)
+        if unsub:
+            unsub()
+
+    async def _async_vwc_send(self, dev: MaxDevice, force: bool = False, attempt: int = 0) -> None:
         if not (dev.vwc and dev.vwc.get("linked")):
             return
-        st = self.hass.states.get(dev.vwc["entity_id"])
-        if st is None or st.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        is_open = self.vwc_open(dev)
+        if is_open is None:
             return
+        if not force and attempt == 0 and self._vwc_last.get(dev.address) == is_open:
+            return  # z. B. zweites Fenster geht auf, obwohl schon eins offen ist
+        self._cancel_vwc_retry(dev.address)
+        self._vwc_last[dev.address] = is_open
+        address = dev.address
+
+        def done(result: str) -> None:
+            if result != "failed" or attempt >= VWC_RETRIES:
+                return
+            # Später noch einmal versuchen – mit dem dann aktuellen Zustand
+
+            @callback
+            def _retry(_now) -> None:
+                self._vwc_retry.pop(address, None)
+                d = self.devices.get(address)
+                if d is not None:
+                    self.hass.async_create_task(self._async_vwc_send(d, force=True, attempt=attempt + 1))
+
+            self._vwc_retry[address] = async_call_later(self.hass, VWC_RETRY_S, _retry)
+
         await self.async_send(
-            dev.address, P.SHUTTER_CONTACT_STATE, P.shutter_contact(st.state == STATE_ON), src=dev.vwc["address"]
+            dev.address, P.SHUTTER_CONTACT_STATE, P.shutter_contact(is_open), src=dev.vwc["address"], on_result=done
         )

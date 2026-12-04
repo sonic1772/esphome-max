@@ -99,7 +99,7 @@ class MaxClimate(MaxEntity, ClimateEntity):
             attrs["verknuepft"] = self.dev.vwt.get("linked", False)
         if self.dev.vwc:
             attrs["virtueller_fensterkontakt"] = f"{self.dev.vwc['address']:06X}"
-            attrs["fensterkontakt_von"] = self.dev.vwc["entity_id"]
+            attrs["fensterkontakte_von"] = self.dev.vwc.get("entity_ids", [])
         return attrs
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
