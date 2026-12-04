@@ -139,6 +139,20 @@ class MaxRF : public Component,
             std::function<void(bool)> on_done = nullptr);
   // Zusätzliche eigene Adressen (virtuelle Wandthermostate): dafür wird quittiert
   void add_virtual_address(uint32_t address) { this->virtual_addresses_.push_back(address); }
+  void remove_virtual_address(uint32_t address) {
+    for (auto it = this->virtual_addresses_.begin(); it != this->virtual_addresses_.end(); ++it) {
+      if (*it == address) {
+        this->virtual_addresses_.erase(it);
+        return;
+      }
+    }
+  }
+  // Rückmeldungen für die Schnittstelle zu HA
+  using RxCallback = std::function<void(uint32_t src, uint32_t dst, uint8_t type, uint8_t cnt, uint8_t flags,
+                                        uint8_t group, const uint8_t *payload, size_t len, float rssi)>;
+  void add_rx_callback(RxCallback cb) { this->rx_callbacks_.push_back(std::move(cb)); }
+  using PairedCallback = std::function<void(uint32_t address, uint8_t type, const char *serial)>;
+  void add_paired_callback(PairedCallback cb) { this->paired_callbacks_.push_back(std::move(cb)); }
   void register_device(MaxDeviceListener *dev) { this->device_listeners_.push_back(dev); }
 
   // --- Sendezeitbremse (1 % = 36 s pro Stunde) ---
@@ -226,6 +240,8 @@ class MaxRF : public Component,
 
   std::vector<MaxDeviceListener *> device_listeners_;
   std::vector<uint32_t> virtual_addresses_;
+  std::vector<RxCallback> rx_callbacks_;
+  std::vector<PairedCallback> paired_callbacks_;
   std::vector<SeenDevice> devices_;
   uint32_t summary_interval_ms_{600000};
   uint32_t last_summary_ms_{0};

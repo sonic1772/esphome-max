@@ -975,6 +975,8 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
       memcpy(serial, payload + 3, 10);
       serial[10] = '\0';
       this->remember_paired_(src, payload[1], serial);
+      for (auto &cb : this->paired_callbacks_)
+        cb(src, payload[1], serial);
     }
 #ifdef USE_TEXT_SENSOR
     this->queue_line_("TX %06" PRIX32 ">%06" PRIX32 " PairPong (Anlernen)", this->address_, src);
@@ -1063,6 +1065,9 @@ void MaxRF::handle_packet_(const uint8_t *d, size_t len, float rssi) {
   this->queue_line_("#%" PRIu32 " %06" PRIX32 ">%06" PRIX32 " %s %.0fdBm%s%.110s | %.59s", this->packets_ok_, src, dst,
                     type_name(type), rssi, decoded[0] ? " | " : "", decoded, raw);
 #endif
+
+  for (auto &cb : this->rx_callbacks_)
+    cb(src, dst, type, msg_cnt, flags, group, payload, payload_len, rssi);
 
   std::vector<uint8_t> payload_vec(payload, payload + payload_len);
   this->message_trigger_.trigger(src, dst, type, payload_vec, rssi);
