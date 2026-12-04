@@ -147,6 +147,28 @@
           "description": "Nur bei mehreren Funkbrücken nötig"
         }
       }
+    },
+    "set_week_profile": {
+      "name": "Wochenprogramm schreiben",
+      "description": "Schreibt ein Tagesprogramm auf einen oder mehrere Wochentage. Jeder Tag ist ein Funktelegramm (ab 8 Zeiträumen zwei).",
+      "fields": {
+        "address": {
+          "name": "Adresse",
+          "description": "Adresse des Thermostats, z. B. 08FD79"
+        },
+        "weekday": {
+          "name": "Wochentage",
+          "description": "Montag … Sonntag"
+        },
+        "profile": {
+          "name": "Programm",
+          "description": "Liste von {temperature, until}; der letzte Eintrag gilt bis 24:00"
+        },
+        "entry_id": {
+          "name": "Funkbrücke",
+          "description": "Nur bei mehreren Funkbrücken nötig"
+        }
+      }
     }
   }
 }

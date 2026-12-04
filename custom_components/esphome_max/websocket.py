@@ -11,6 +11,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from . import protocol as P
 from .const import DOMAIN, TYPE_NAMES
 from .hub import MaxHub, fmt
 
@@ -76,6 +77,10 @@ def _device_payload(hass: HomeAssistant, hub: MaxHub) -> list[dict[str, Any]]:
                 "last_seen": dev.last_seen,
                 "vwt": {**dev.vwt, "address": fmt(dev.vwt["address"])} if dev.vwt else None,
                 "vwc": {**dev.vwc, "address": fmt(dev.vwc["address"])} if dev.vwc else None,
+                "week_profile": dev.week_profile,
+                "week_writing": sorted(dev.week_writing, key=lambda d: P.WEEKDAYS.index(d)),
+                "week_error": dev.week_error,
+                "eq3_climate": _eq3_climate(hass, dev),
                 "is_radiator": dev.is_radiator,
                 "is_wall": dev.is_wall,
             }
@@ -88,7 +93,7 @@ def async_register(hass: HomeAssistant) -> None:
     if hass.data.get(f"{DOMAIN}_ws"):
         return
     hass.data[f"{DOMAIN}_ws"] = True
-    for handler in (ws_state, ws_pair, ws_set_vwt, ws_set_vwc, ws_forget, ws_command):
+    for handler in (ws_state, ws_pair, ws_set_vwt, ws_set_vwc, ws_forget, ws_command, ws_set_week):
         websocket_api.async_register_command(hass, handler)
 
 
@@ -219,4 +224,39 @@ async def ws_command(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         await hub.async_send_settings(address)
     elif cmd == "send_time":
         await hub.async_send_time(address)
+    connection.send_result(msg["id"], {})
+
+
+def _eq3_climate(hass: HomeAssistant, dev) -> str | None:
+    """Gleiches Gerät in der Integration eq3_max (über die Seriennummer) – um dessen Wochenprogramm zu übernehmen."""
+    if not dev.serial:
+        return None
+    for st in hass.states.async_all("climate"):
+        if st.attributes.get("id") == dev.serial and st.attributes.get("wochenprogramm"):
+            return st.entity_id
+    return None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "esphome_max/set_week",
+        vol.Optional("entry_id"): str,
+        vol.Required("address"): str,
+        vol.Required("days"): [str],
+        vol.Required("points"): [dict],
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_week(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    hub = _hub(hass, msg.get("entry_id"))
+    address = int(msg["address"], 16)
+    if hub is None or address not in hub.devices:
+        connection.send_error(msg["id"], "not_found", "Gerät unbekannt")
+        return
+    try:
+        await hub.async_set_week_profile(address, msg["days"], msg["points"])
+    except (ValueError, KeyError, TypeError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
     connection.send_result(msg["id"], {})

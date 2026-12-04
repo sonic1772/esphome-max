@@ -16,6 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from . import websocket
+from . import protocol as P
 from .const import DOMAIN
 from .hub import MaxHub
 
@@ -112,6 +113,15 @@ def _register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError("Gerät unbekannt")
         await hub.async_configure_vwc(call.data["address"], call.data.get("virtual_address"), call.data.get("entity_id"))
 
+    async def set_week_profile(call: ServiceCall) -> None:
+        hub = _hub(hass, call)
+        if call.data["address"] not in hub.devices:
+            raise HomeAssistantError("Gerät unbekannt")
+        try:
+            await hub.async_set_week_profile(call.data["address"], call.data["weekday"], call.data["profile"])
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
     base = {vol.Optional("entry_id"): cv.string}
     hass.services.async_register(
         DOMAIN, "pair", pair, vol.Schema({**base, vol.Optional("seconds", default=60): vol.All(int, vol.Range(10, 300))})
@@ -135,3 +145,16 @@ def _register_services(hass: HomeAssistant) -> None:
         }
     )
     hass.services.async_register(DOMAIN, "virtual_window_contact", virtual_window_contact, virt_contact)
+    hass.services.async_register(
+        DOMAIN,
+        "set_week_profile",
+        set_week_profile,
+        vol.Schema(
+            {
+                **base,
+                vol.Required("address"): _addr,
+                vol.Required("weekday"): vol.All(cv.ensure_list, [vol.In(P.WEEKDAYS)]),
+                vol.Required("profile"): vol.All(cv.ensure_list, [dict]),
+            }
+        ),
+    )

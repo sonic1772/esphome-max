@@ -1,5 +1,6 @@
 // eQ-3 MAX! (ESPHome) – Seite in der Seitenleiste
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
+// Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",
@@ -11,12 +12,25 @@ const TYPE_NAMES = {
   0xF0: "Reset", 0xF1: "WakeUp",
 };
 const MODES = ["Auto", "Manuell", "Temporär", "Boost"];
+// Anzeige Montag zuerst; gespeichert wird mit deutschen Tagesnamen (wie eq3_max)
+const WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+const DAY_SHORT = { Montag: "Mo", Dienstag: "Di", Mittwoch: "Mi", Donnerstag: "Do", Freitag: "Fr", Samstag: "Sa", Sonntag: "So" };
+const FACTORY_WEEKEND = [{ temperature: 17, until: "06:00" }, { temperature: 21, until: "22:00" }, { temperature: 17, until: "24:00" }];
+const FACTORY_WEEKDAY = [
+  { temperature: 17, until: "06:00" }, { temperature: 21, until: "09:00" }, { temperature: 17, until: "17:00" },
+  { temperature: 21, until: "23:00" }, { temperature: 17, until: "24:00" },
+];
+const TABS = [
+  { id: "overview", icon: "mdi:thermometer", title: "Übersicht" },
+  { id: "links", icon: "mdi:link-variant", title: "Verknüpfungen" },
+  { id: "week", icon: "mdi:calendar-clock", title: "Wochenprogramm" },
+];
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function fmtNum(v, digits = 1, unit = "") {
-  return v === null || v === undefined ? "–" : `${Number(v).toFixed(digits).replace(".", ",")}${unit}`;
+  return v === null || v === undefined || v === "" || isNaN(Number(v)) ? "–" : `${Number(v).toFixed(digits).replace(".", ",")}${unit}`;
 }
 function ago(ts) {
   if (!ts) return "noch nie";
@@ -26,6 +40,35 @@ function ago(ts) {
   if (s < 86400) return `vor ${Math.round(s / 3600)} h`;
   return `vor ${Math.round(s / 86400)} Tagen`;
 }
+function minutes(hhmm) {
+  const [hh, mm] = String(hhmm).split(":").map(Number);
+  return hh * 60 + mm;
+}
+function hhmm(min) {
+  return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+}
+// 17 °C und kälter blau, 21 °C und wärmer orange, dazwischen gemischt (wie eq3_max)
+function tempColor(t) {
+  const f = Math.max(0, Math.min(1, (Number(t) - 17) / 4));
+  const mix = (a, b) => Math.round(a + (b - a) * f);
+  return `rgb(${mix(100, 232)}, ${mix(168, 116)}, ${mix(216, 59)})`;
+}
+function profileDay(points) {
+  let from = "00:00";
+  return (points || []).map((p) => {
+    const to = p.until || "24:00";
+    const seg = { from, to, temperature: Number(p.temperature) };
+    from = to;
+    return seg;
+  });
+}
+function profileErrors(segs) {
+  const errs = [];
+  const ends = segs.slice(0, -1).map((s) => minutes(s.to));
+  if (ends.some((v, i) => (i > 0 && v <= ends[i - 1]) || v <= 0 || v >= 1440)) errs.push("Die Endzeiten müssen von oben nach unten steigen.");
+  if (ends.some((v) => isNaN(v) || v % 5)) errs.push("Endzeiten nur in 5-Minuten-Schritten.");
+  return errs;
+}
 
 class EsphomeMaxPanel extends HTMLElement {
   constructor() {
@@ -34,7 +77,10 @@ class EsphomeMaxPanel extends HTMLElement {
     this._data = null;
     this._error = null;
     this._busy = {};
-    this._pick = {}; // gewählte, noch nicht bestätigte Sensoren (überlebt das Neuzeichnen alle 5 s)
+    this._pick = {};   // gewählte, noch nicht bestätigte Sensoren (überlebt das Neuzeichnen)
+    this._tab = {};    // offener Tab je Gerät
+    this._week = {};   // offener Tages-Editor je Gerät
+    this._msg = {};    // Hinweis je Gerät
   }
 
   set hass(hass) {
@@ -46,20 +92,11 @@ class EsphomeMaxPanel extends HTMLElement {
   set narrow(v) { this._narrow = v; }
   set panel(p) { this._panel = p; }
 
-  connectedCallback() {
-    this._timer = setInterval(() => this._refresh(), 5000);
-  }
-  disconnectedCallback() {
-    clearInterval(this._timer);
-  }
+  connectedCallback() { this._timer = setInterval(() => this._refresh(), 5000); }
+  disconnectedCallback() { clearInterval(this._timer); }
 
-  _entryId() {
-    return this._panel?.config?.entry_id;
-  }
-
-  async _ws(type, extra = {}) {
-    return this._hass.callWS({ type, entry_id: this._entryId(), ...extra });
-  }
+  _entryId() { return this._panel?.config?.entry_id; }
+  async _ws(type, extra = {}) { return this._hass.callWS({ type, entry_id: this._entryId(), ...extra }); }
 
   async _refresh() {
     if (!this._hass) return;
@@ -69,9 +106,8 @@ class EsphomeMaxPanel extends HTMLElement {
     } catch (e) {
       this._error = e.message || String(e);
     }
-    // Nicht neu zeichnen, solange jemand gerade in einem Feld arbeitet
     const active = this.shadowRoot.activeElement;
-    if (active && ["INPUT", "SELECT"].includes(active.tagName)) return;
+    if (active && ["INPUT", "SELECT"].includes(active.tagName)) return;  // nicht beim Tippen/Auswählen neu zeichnen
     this._render();
   }
 
@@ -84,18 +120,17 @@ class EsphomeMaxPanel extends HTMLElement {
     const d = this._data;
     const st = d.airtime_entity ? this._hass.states[d.airtime_entity] : null;
     const brake = d.brake_entity ? this._hass.states[d.brake_entity] : null;
-    if (!st) return "Sendezeit: –";
+    if (!st) return `<div class="muted">Sendezeit: –</div>`;
     const v = parseFloat(st.state);
     const pct = Math.min(100, (v / 36) * 100);
     const col = pct > 85 ? "var(--error-color)" : pct > 60 ? "var(--warning-color)" : "var(--success-color)";
-    return `Sendezeit letzte Stunde: <b>${fmtNum(v, 1, " s")}</b> von 36 s
-      <div class="bar"><div style="width:${pct}%;background:${col}"></div></div>
-      ${brake ? `Sendezeitbremse: <b>${brake.state === "on" ? "an" : "AUS"}</b>` : ""}`;
+    return `<div class="airtime"><span>Sendezeit letzte Stunde</span><b>${fmtNum(v, 1, " s")} <span class="muted">von 36 s</span></b></div>
+      <div class="meter"><div style="width:${pct}%;background:${col}"></div></div>
+      ${brake ? `<div class="muted small">Sendezeitbremse: <b class="${brake.state === "on" ? "" : "warn"}">${brake.state === "on" ? "an" : "aus"}</b></div>` : ""}`;
   }
 
   _sensorOptions(selected, kind, exclude = [], emptyLabel = "– keiner –") {
-    const states = Object.values(this._hass.states);
-    const list = states.filter((s) => {
+    const list = Object.values(this._hass.states).filter((s) => {
       const dc = s.attributes.device_class;
       if (kind === "temperature") return s.entity_id.startsWith("sensor.") && dc === "temperature";
       return s.entity_id.startsWith("binary_sensor.") && ["window", "door", "opening"].includes(dc) && !exclude.includes(s.entity_id);
@@ -104,7 +139,7 @@ class EsphomeMaxPanel extends HTMLElement {
     let html = `<option value="">${esc(emptyLabel)}</option>`;
     for (const s of list) {
       const name = s.attributes.friendly_name || s.entity_id;
-      const val = kind === "temperature" ? ` (${s.state} °C)` : ` (${s.state === "on" ? "offen" : s.state === "off" ? "zu" : s.state})`;
+      const val = kind === "temperature" ? ` (${fmtNum(s.state, 1, " °C")})` : ` (${s.state === "on" ? "offen" : s.state === "off" ? "zu" : s.state})`;
       html += `<option value="${esc(s.entity_id)}" ${s.entity_id === selected ? "selected" : ""}>${esc(name)}${esc(val)}</option>`;
     }
     return html;
@@ -117,101 +152,215 @@ class EsphomeMaxPanel extends HTMLElement {
     return html;
   }
 
+  // ------------------------------------------------------------------ Gerätekarte
+
   _deviceCard(dev) {
-    const st = [];
-    if (dev.is_radiator || dev.is_wall) {
-      st.push(`Modus <b>${dev.mode === null ? "–" : MODES[dev.mode]}</b>`);
-      st.push(`Soll <b>${fmtNum(dev.target, 1, " °C")}</b>`);
-      st.push(`Raum <b>${fmtNum(dev.room_temperature, 1, " °C")}</b>`);
-      if (dev.measured !== null && dev.vwt?.linked) st.push(`am Gerät ${fmtNum(dev.measured, 1, " °C")}`);
-    }
-    if (dev.is_radiator) st.push(`Ventil <b>${fmtNum(dev.valve, 0, " %")}</b>`);
-    if (dev.window_open !== null) st.push(`Fenster <b>${dev.window_open ? "offen" : "zu"}</b>`);
-    if (dev.battery_low) st.push(`<span class="warn">Batterie schwach</span>`);
-    st.push(`Empfang ${fmtNum(dev.rssi, 0, " dBm")}`);
-    st.push(`zuletzt ${ago(dev.last_seen)}`);
+    const isThermo = dev.is_radiator || dev.is_wall;
+    const tabs = isThermo ? TABS.filter((t) => t.id !== "links" || dev.is_radiator) : [TABS[0]];
+    const tab = tabs.find((t) => t.id === this._tab[dev.address]) ? this._tab[dev.address] : "overview";
+    const icon = dev.is_radiator ? "mdi:radiator" : dev.is_wall ? "mdi:thermostat" : dev.device_type === 4 ? "mdi:window-open-variant" : "mdi:remote";
+    const area = dev.area_id && this._hass.areas?.[dev.area_id] ? this._hass.areas[dev.area_id].name : null;
+    const heating = dev.is_radiator && dev.valve > 0;
 
-    let virt = "";
-    if (dev.is_radiator) {
-      const vwt = dev.vwt;
-      const vwc = dev.vwc;
-      const contacts = vwc?.entity_ids || [];
-      const nameOf = (eid) => this._hass.states[eid]?.attributes.friendly_name || eid;
-      const status = (v) => v.linked
-        ? `<span class="ok">\u2714\uFE0E verknüpft</span>`
-        : `<span class="warn">wartet auf Bestätigung vom Thermostat …</span>`;
-
-      const row = (title, detail, btn) => `
-        <div class="linkrow">
-          <div class="linkinfo"><div>${title}</div><div class="muted small eid" title="${detail}">${detail}</div></div>
-          ${btn}
-        </div>`;
-      const num = (v) => (isNaN(Number(v)) ? esc(v) : fmtNum(v, 1, " °C"));
-
-      // Raumtemperatur (virtuelles Wandthermostat)
-      let vwtHtml;
-      if (vwt) {
-        const t = this._hass.states[vwt.entity_id];
-        vwtHtml = `<div class="small">${status(vwt)} · virtuelles Wandthermostat ${esc(vwt.address)}</div>` +
-          row(`<b>${esc(nameOf(vwt.entity_id))}</b>${t ? ` · ${num(t.state)}` : ""}`, esc(vwt.entity_id),
-            `<button class="danger small-btn" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`);
-      } else {
-        vwtHtml = `
-          <div class="muted small">nicht verknüpft – das Thermostat regelt nach seinem eigenen Fühler</div>
-          <div class="pick">
-            <select id="vwt-${dev.address}" data-pick="vwt-${dev.address}">${this._sensorOptions(this._pick[`vwt-${dev.address}`], "temperature", [], "Sensor wählen …")}</select>
-            <button class="small-btn" data-act="vwt-link" data-addr="${dev.address}">Verknüpfen</button>
-          </div>`;
-      }
-
-      // Fensterkontakte (ein virtueller Kontakt für alle Fenster)
-      let vwcHtml = "";
-      if (vwc) {
-        vwcHtml += `<div class="small">${status(vwc)} · virtueller Fensterkontakt ${esc(vwc.address)}${contacts.length > 1 ? " · offen, sobald ein Fenster offen ist" : ""}</div>`;
-        vwcHtml += contacts.map((eid) => {
-          const st = this._hass.states[eid];
-          const open = st?.state === "on";
-          const stTxt = open ? `<span class="warn">offen</span>` : st?.state === "off" ? "zu" : esc(st?.state || "?");
-          return row(`<b>${esc(nameOf(eid))}</b> · ${stTxt}`, esc(eid),
-            `<button class="danger small-btn" data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">Trennen</button>`);
-        }).join("");
-      } else {
-        vwcHtml += `<div class="muted small">nicht verknüpft</div>`;
-      }
-      vwcHtml += `
-        <div class="pick">
-          <select id="vwc-${dev.address}" data-pick="vwc-${dev.address}">${this._sensorOptions(this._pick[`vwc-${dev.address}`], "contact", contacts, contacts.length ? "weiteres Fenster wählen …" : "Kontakt wählen …")}</select>
-          <button class="small-btn" data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
+    const head = `
+      <div class="dh">
+        <div class="ic ${heating ? "heat" : ""}"><ha-icon icon="${icon}"></ha-icon></div>
+        <div class="t">
+          <input class="name" data-act="name" data-dev="${esc(dev.device_id || "")}" value="${esc(dev.name)}" title="Name ändern">
+          <div class="k">${esc([area, dev.type_name, dev.address].filter(Boolean).join(" · "))}</div>
         </div>
-        ${contacts.length > 1 ? `<div class="right"><button class="danger small-btn" data-act="vwc-clear" data-addr="${dev.address}">Alle Fenster trennen</button></div>` : ""}`;
-
-      virt = `
-        <div class="section"><div class="label">Raumtemperatur</div><div class="body">${vwtHtml}</div></div>
-        <div class="section"><div class="label">Fensterkontakte</div><div class="body">${vwcHtml}</div></div>`;
-    }
-
-    const busy = this._busy[dev.address] ? `<span class="muted">${esc(this._busy[dev.address])}</span>` : "";
-    return `
-      <ha-card>
-        <div class="card">
-          <div class="title">
-            <input class="name" data-act="name" data-dev="${esc(dev.device_id || "")}" value="${esc(dev.name)}">
-            <select data-act="area" data-dev="${esc(dev.device_id || "")}">${this._areaOptions(dev.area_id)}</select>
-          </div>
-          <div class="muted">${esc(dev.type_name)} · Adresse ${esc(dev.address)}${dev.serial ? ` · ${esc(dev.serial)}` : ""}</div>
-          <div class="status">${st.join(" · ")}</div>
-          ${virt}
-          <div class="buttons">
-            ${dev.climate_entity ? `<button data-act="more" data-entity="${esc(dev.climate_entity)}">Bedienen</button>` : ""}
-            ${dev.is_radiator || dev.is_wall ? `<button data-act="cmd" data-cmd="status" data-addr="${dev.address}">Status abfragen</button>` : ""}
-            ${dev.is_radiator ? `<button data-act="cmd" data-cmd="send_settings" data-addr="${dev.address}">Einstellungen senden</button>` : ""}
-            ${dev.device_id ? `<a href="/config/devices/device/${esc(dev.device_id)}"><button>Gerät öffnen</button></a>` : ""}
-            <button class="danger" data-act="forget" data-addr="${dev.address}">Entfernen</button>
-            ${busy}
-          </div>
-        </div>
-      </ha-card>`;
+        ${isThermo ? `<div class="big"><div class="now">${fmtNum(dev.room_temperature, 1, "°")}</div><div class="k">Soll ${fmtNum(dev.target, 1, "°")}</div></div>` : ""}
+      </div>`;
+    const tabBar = tabs.length > 1 ? `
+      <div class="tabs">${tabs.map((t) => `
+        <button class="tab ${t.id === tab ? "on" : ""}" data-act="tab" data-tab="${t.id}" data-addr="${dev.address}">
+          <ha-icon icon="${t.icon}"></ha-icon><span>${t.title}</span></button>`).join("")}
+      </div>` : "";
+    const body = tab === "links" ? this._linksTab(dev) : tab === "week" ? this._weekTab(dev) : this._overviewTab(dev);
+    return `<ha-card><div class="card">${head}${tabBar}<div class="body">${body}</div></div></ha-card>`;
   }
+
+  _row(label, value, small = "") {
+    return `<div class="row"><div class="l">${label}${small ? `<small>${small}</small>` : ""}</div><div class="v">${value}</div></div>`;
+  }
+
+  _overviewTab(dev) {
+    const isThermo = dev.is_radiator || dev.is_wall;
+    const rows = [];
+    if (isThermo) {
+      rows.push(this._row("Modus", `<b>${dev.mode === null ? "–" : MODES[dev.mode]}</b>`));
+      rows.push(this._row("Solltemperatur", `<b>${fmtNum(dev.target, 1, " °C")}</b>`));
+      const src = dev.vwt?.linked ? (this._hass.states[dev.vwt.entity_id]?.attributes.friendly_name || dev.vwt.entity_id) : "Fühler am Gerät";
+      rows.push(this._row("Raumtemperatur", `<b>${fmtNum(dev.room_temperature, 1, " °C")}</b>`, esc(src)));
+      if (dev.vwt?.linked && dev.measured !== null) rows.push(this._row("Temperatur am Gerät", fmtNum(dev.measured, 1, " °C")));
+    }
+    if (dev.is_radiator) rows.push(this._row("Ventil", `<div class="valve"><div style="width:${Math.max(0, Math.min(100, dev.valve || 0))}%"></div></div><b>${fmtNum(dev.valve, 0, " %")}</b>`));
+    if (dev.window_open !== null) rows.push(this._row("Fenster", dev.window_open ? `<span class="chip warn">offen</span>` : "zu"));
+    rows.push(this._row("Batterie", dev.battery_low ? `<span class="chip bad">schwach</span>` : "ok"));
+    rows.push(this._row("Empfang", fmtNum(dev.rssi, 0, " dBm"), `zuletzt gehört ${ago(dev.last_seen)}`));
+    rows.push(this._row("Bereich", `<select data-act="area" data-dev="${esc(dev.device_id || "")}">${this._areaOptions(dev.area_id)}</select>`));
+    const busy = this._busy[dev.address] ? `<div class="note">${esc(this._busy[dev.address])}</div>` : "";
+    return `${rows.join("")}${busy}
+      <div class="foot">
+        ${dev.climate_entity ? `<button class="btn p" data-act="more" data-entity="${esc(dev.climate_entity)}">Bedienen</button>` : ""}
+        ${isThermo ? `<button class="btn" data-act="cmd" data-cmd="status" data-addr="${dev.address}">Status abfragen</button>` : ""}
+        ${dev.is_radiator ? `<button class="btn" data-act="cmd" data-cmd="send_settings" data-addr="${dev.address}">Einstellungen senden</button>` : ""}
+        ${dev.device_id ? `<a href="/config/devices/device/${esc(dev.device_id)}"><button class="btn">Gerät öffnen</button></a>` : ""}
+        <span class="grow"></span>
+        <button class="btn danger" data-act="forget" data-addr="${dev.address}">Entfernen</button>
+      </div>`;
+  }
+
+  _linksTab(dev) {
+    const vwt = dev.vwt;
+    const vwc = dev.vwc;
+    const contacts = vwc?.entity_ids || [];
+    const nameOf = (eid) => this._hass.states[eid]?.attributes.friendly_name || eid;
+    const status = (v) => v.linked ? `<span class="chip ok">verknüpft</span>` : `<span class="chip warn">wartet auf Bestätigung</span>`;
+    const item = (title, detail, btn) => `
+      <div class="item"><div class="info"><div>${title}</div><div class="eid" title="${detail}">${detail}</div></div>${btn}</div>`;
+
+    let html = `<h4><ha-icon icon="mdi:thermometer"></ha-icon>Raumtemperatur ${vwt ? status(vwt) : ""}</h4>`;
+    if (vwt) {
+      const t = this._hass.states[vwt.entity_id];
+      html += item(`<b>${esc(nameOf(vwt.entity_id))}</b> · ${fmtNum(t?.state, 1, " °C")}`, esc(vwt.entity_id),
+        `<button class="btn danger sm" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`);
+      html += `<div class="hint">Wird als virtuelles Wandthermostat ${esc(vwt.address)} alle 5 min und bei Änderung ans Thermostat geschickt.</div>`;
+    } else {
+      html += `<div class="hint">Nicht verknüpft – das Thermostat regelt nach seinem eigenen Fühler.</div>
+        <div class="pick">
+          <select id="vwt-${dev.address}" data-pick="vwt-${dev.address}">${this._sensorOptions(this._pick[`vwt-${dev.address}`], "temperature", [], "Temperatursensor wählen …")}</select>
+          <button class="btn sm" data-act="vwt-link" data-addr="${dev.address}">Verknüpfen</button>
+        </div>`;
+    }
+
+    html += `<h4><ha-icon icon="mdi:window-open-variant"></ha-icon>Fensterkontakte ${vwc ? status(vwc) : ""}</h4>`;
+    html += contacts.map((eid) => {
+      const st = this._hass.states[eid];
+      const open = st?.state === "on";
+      const stTxt = open ? `<span class="chip warn">offen</span>` : st?.state === "off" ? "zu" : esc(st?.state || "?");
+      return item(`<b>${esc(nameOf(eid))}</b> · ${stTxt}`, esc(eid),
+        `<button class="btn danger sm" data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">Trennen</button>`);
+    }).join("");
+    html += `
+      <div class="pick">
+        <select id="vwc-${dev.address}" data-pick="vwc-${dev.address}">${this._sensorOptions(this._pick[`vwc-${dev.address}`], "contact", contacts, contacts.length ? "weiteres Fenster wählen …" : "Fensterkontakt wählen …")}</select>
+        <button class="btn sm" data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
+      </div>`;
+    html += `<div class="hint">${vwc
+      ? `Ein virtueller Fensterkontakt ${esc(vwc.address)} für alle Fenster: offen, sobald eines offen ist.`
+      : "Nicht verknüpft. Mehrere Fenster ergeben zusammen einen Kontakt (offen, sobald eines offen ist)."}</div>`;
+    if (contacts.length > 1) html += `<div class="foot"><span class="grow"></span><button class="btn danger sm" data-act="vwc-clear" data-addr="${dev.address}">Alle Fenster trennen</button></div>`;
+    if (this._busy[dev.address]) html += `<div class="note">${esc(this._busy[dev.address])}</div>`;
+    return html;
+  }
+
+  // ------------------------------------------------------------------ Wochenprogramm
+
+  _weekTab(dev) {
+    const w = this._week[dev.address];
+    const profile = dev.week_profile || {};
+    const writing = dev.week_writing || [];
+    const bars = WEEKDAYS.map((day) => {
+      const pts = profile[day];
+      const known = Array.isArray(pts) && pts.length > 0;
+      const segs = known ? profileDay(pts) : [];
+      const inner = known
+        ? segs.map((s) => {
+          const len = minutes(s.to) - minutes(s.from);
+          return `<span style="flex:${len};background:${tempColor(s.temperature)}" title="${s.from}–${s.to}: ${fmtNum(s.temperature, 1, " °C")}">${len >= 150 ? fmtNum(s.temperature, s.temperature % 1 ? 1 : 0) : ""}</span>`;
+        }).join("")
+        : `<span class="unknown">unbekannt</span>`;
+      const wr = writing.includes(day) ? ` writing` : "";
+      return `<span class="dl">${DAY_SHORT[day]}</span>
+        <button class="bar${w && w.day === day ? " sel" : ""}${wr}" data-act="week-edit" data-addr="${dev.address}" data-day="${day}" title="${day} bearbeiten">${inner}</button>`;
+    }).join("");
+    let html = `<div class="week">${bars}<div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>`;
+    if (w) html += this._weekEditor(dev, w);
+    else html += `<div class="hint center">Tag antippen zum Bearbeiten</div>`;
+    if (writing.length) html += `<div class="note warn"><ha-icon icon="mdi:timer-sand"></ha-icon> wird geschrieben: ${writing.map((d) => DAY_SHORT[d]).join(", ")}</div>`;
+    if (dev.week_error && !writing.length) html += `<div class="note bad">Letztes Schreiben abgebrochen – ${esc(dev.week_error)}</div>`;
+    const m = this._msg[dev.address];
+    if (m) html += `<div class="note ${m.bad ? "bad" : m.ok ? "ok" : ""}">${esc(m.text)}</div>`;
+    if (!w && dev.eq3_climate && !Object.keys(profile).length) {
+      html += `<div class="note">Das Programm aus eq3_max ist noch vorhanden. Tag antippen und „Kopieren von …“ wählen, um es zu übernehmen.</div>`;
+    }
+    html += `<div class="note">Das Thermostat meldet sein Programm nicht – gezeigt wird, was es zuletzt quittiert hat. Jeder Tag ist ein Funktelegramm (ca. 1 s Sendezeit).</div>`;
+    return html;
+  }
+
+  _weekEditor(dev, w) {
+    const segs = w.segments;
+    segs.forEach((s, i) => { s.from = i === 0 ? "00:00" : segs[i - 1].to; });
+    const timeSel = (value, i) => {
+      const [hh, mm] = value.split(":");
+      const hours = Array.from({ length: 24 }, (_, k) => String(k).padStart(2, "0"));
+      const mins = Array.from({ length: 12 }, (_, k) => String(k * 5).padStart(2, "0"));
+      if (!mins.includes(mm)) mins.push(mm);
+      return `<span class="time">
+        <select class="tsel" data-act="seg-h" data-addr="${dev.address}" data-i="${i}">${hours.map((h) => `<option ${h === hh ? "selected" : ""}>${h}</option>`).join("")}</select>:<select class="tsel" data-act="seg-m" data-addr="${dev.address}" data-i="${i}">${mins.map((x) => `<option ${x === mm ? "selected" : ""}>${x}</option>`).join("")}</select>
+      </span>`;
+    };
+    const rows = segs.map((s, i) => {
+      const last = i === segs.length - 1;
+      return `<div class="pt">
+        <span class="from">${s.from}</span><span class="dash">–</span>
+        ${last ? `<span class="from">24:00</span>` : timeSel(s.to, i)}
+        <span class="st">
+          <button data-act="seg-t" data-dir="-1" data-addr="${dev.address}" data-i="${i}" ${s.temperature <= 4.5 ? "disabled" : ""}>−</button>
+          <span style="color:${tempColor(s.temperature)}">${fmtNum(s.temperature, 1, " °C")}</span>
+          <button data-act="seg-t" data-dir="1" data-addr="${dev.address}" data-i="${i}" ${s.temperature >= 30.5 ? "disabled" : ""}>+</button>
+        </span>
+        ${last ? `<span class="delph"></span>` : `<button class="del" title="Zeitraum entfernen" data-act="seg-del" data-addr="${dev.address}" data-i="${i}">×</button>`}
+      </div>`;
+    }).join("");
+    const errs = profileErrors(segs);
+    const sources = this._copySources(dev);
+    const n = w.targets.size;
+    return `<div class="edit">
+      <h4><ha-icon icon="mdi:pencil"></ha-icon>${w.day} bearbeiten ${w.template ? `<span class="chip warn">Vorlage: Werksprogramm</span>` : ""}</h4>
+      ${rows}
+      ${segs.length < 13 ? `<button class="link" data-act="seg-add" data-addr="${dev.address}">+ Zeitraum einfügen</button>` : ""}
+      <div class="days"><span>Schreiben auf:</span>
+        ${WEEKDAYS.map((d) => `<button class="d ${w.targets.has(d) ? "on" : ""}" data-act="week-target" data-addr="${dev.address}" data-day="${d}">${DAY_SHORT[d]}</button>`).join("")}
+        <button class="link" data-act="week-all" data-addr="${dev.address}">${n === 7 ? "keinen" : "alle"}</button>
+      </div>
+      ${errs.map((e) => `<div class="note bad">${e}</div>`).join("")}
+      <div class="foot">
+        ${sources.length ? `<select class="copy" data-act="week-copy" data-addr="${dev.address}"><option value="">Kopieren von …</option>${sources.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}</option>`).join("")}</select>` : ""}
+        <span class="grow"></span>
+        <button class="btn" data-act="week-cancel" data-addr="${dev.address}">Verwerfen</button>
+        <button class="btn p" data-act="week-write" data-addr="${dev.address}" ${!n || errs.length || this._busy[dev.address] ? "disabled" : ""}>${n === 1 ? "Auf 1 Tag schreiben" : `Auf ${n} Tage schreiben`}</button>
+      </div>
+    </div>`;
+  }
+
+  /** Woher ein Tagesprogramm kopiert werden kann: andere Tage, andere Thermostate, eq3_max. */
+  _copySources(dev) {
+    const out = [];
+    const w = this._week[dev.address];
+    for (const d of WEEKDAYS) if (d !== w.day && dev.week_profile?.[d]?.length) out.push({ key: `self|${d}`, name: `${d} (dieses Gerät)` });
+    for (const o of this._data.devices) {
+      if (o.address !== dev.address && o.week_profile?.[w.day]?.length) out.push({ key: `dev|${o.address}`, name: `${o.name} – ${w.day}` });
+    }
+    for (const st of Object.values(this._hass.states)) {
+      if (st.entity_id.startsWith("climate.") && st.attributes.wochenprogramm?.[w.day]?.length) {
+        out.push({ key: `eq3|${st.entity_id}`, name: `eq3_max: ${st.attributes.friendly_name || st.entity_id} – ${w.day}${st.entity_id === dev.eq3_climate ? " (gleiches Gerät)" : ""}` });
+      }
+    }
+    return out;
+  }
+
+  _copyPoints(dev, key) {
+    const w = this._week[dev.address];
+    const [kind, ref] = key.split("|");
+    if (kind === "self") return dev.week_profile[ref];
+    if (kind === "dev") return this._data.devices.find((d) => d.address === ref)?.week_profile?.[w.day];
+    if (kind === "eq3") return this._hass.states[ref]?.attributes.wochenprogramm?.[w.day];
+    return null;
+  }
+
+  // ------------------------------------------------------------------ Seite
 
   _render() {
     const root = this.shadowRoot;
@@ -231,39 +380,41 @@ class EsphomeMaxPanel extends HTMLElement {
       (groups[name] ||= []).push(dev);
     }
     const groupNames = Object.keys(groups).sort((a, b) => (a === "Ohne Bereich") - (b === "Ohne Bereich") || a.localeCompare(b));
-
     const pairing = d.pairing_remaining > 0
-      ? `<span class="ok">Anlernmodus aktiv – noch ${d.pairing_remaining} s. Jetzt am Gerät Boost länger als 3 s halten.</span>`
-      : `<button data-act="pair">Anlernen (60 s)</button>`;
-
+      ? `<div class="note ok">Anlernmodus aktiv – noch ${d.pairing_remaining} s. Jetzt am Gerät Boost länger als 3 s halten.</div>`
+      : `<button class="btn" data-act="pair">Anlernen (60 s)</button>`;
     const log = d.log.map((m) => {
       const t = new Date(m.time * 1000).toLocaleTimeString("de-DE");
       return `<tr><td>${t}</td><td>${m.src} → ${m.dst}</td><td>${esc(TYPE_NAMES[m.type] || m.type)}</td><td class="mono col-data">${esc(m.payload)}</td><td>${fmtNum(m.rssi, 0)}</td></tr>`;
     }).join("");
 
+    // Scrollposition der Seite halten
+    const scroller = this.shadowRoot.querySelector(".page");
+    const scroll = scroller ? scroller.scrollTop : 0;
     root.innerHTML = `
       <style>${this._css()}</style>
       <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div></div>
       <div class="page">
-        <ha-card>
-          <div class="card">
-            <div class="title"><b>Funkbrücke</b> <span class="muted">${esc(d.prefix)} · Zentrale ${esc(d.bridge_address || "–")}</span></div>
-            <div id="airtime">${this._airtimeHtml()}</div>
-            <div class="buttons">${pairing}</div>
-            ${this._error ? `<div class="warn">${esc(this._error)}</div>` : ""}
+        <ha-card><div class="card bridge">
+          <div class="dh">
+            <div class="ic"><ha-icon icon="mdi:radio-tower"></ha-icon></div>
+            <div class="t"><div class="n">Funkbrücke</div><div class="k">${esc(d.prefix)} · Zentrale ${esc(d.bridge_address || "–")}</div></div>
+            <div>${pairing}</div>
           </div>
-        </ha-card>
-        ${d.devices.length === 0 ? `<ha-card><div class="card">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></ha-card>` : ""}
+          <div class="body" id="airtime">${this._airtimeHtml()}</div>
+          ${this._error ? `<div class="body"><div class="note bad">${esc(this._error)}</div></div>` : ""}
+        </div></ha-card>
+        ${d.devices.length === 0 ? `<ha-card><div class="card"><div class="body">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></div></ha-card>` : ""}
         ${groupNames.map((g) => `<h2>${esc(g)}</h2><div class="grid">${groups[g].map((dev) => this._deviceCard(dev)).join("")}</div>`).join("")}
         <h2>Letzte Telegramme</h2>
-        <ha-card><div class="card"><div class="tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></ha-card>
+        <ha-card><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></ha-card>
       </div>`;
+    const page = root.querySelector(".page");
+    if (page) page.scrollTop = scroll;
 
     const menu = root.querySelector("ha-menu-button");
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
-    root.querySelectorAll("select[data-pick]").forEach((el) => {
-      el.addEventListener("change", () => { this._pick[el.dataset.pick] = el.value; });
-    });
+    root.querySelectorAll("select[data-pick]").forEach((el) => el.addEventListener("change", () => { this._pick[el.dataset.pick] = el.value; }));
     root.querySelectorAll("[data-act]").forEach((el) => {
       const ev = el.tagName === "SELECT" || el.tagName === "INPUT" ? "change" : "click";
       el.addEventListener(ev, (e) => this._onAction(e, el));
@@ -273,14 +424,65 @@ class EsphomeMaxPanel extends HTMLElement {
   async _onAction(e, el) {
     const act = el.dataset.act;
     const addr = el.dataset.addr;
-    const setBusy = (text) => { if (addr) { this._busy[addr] = text; } };
+    const dev = addr ? this._data.devices.find((x) => x.address === addr) : null;
+    const w = addr ? this._week[addr] : null;
+    const setBusy = (text) => { if (addr) this._busy[addr] = text; };
+    const local = () => { el.blur(); this._render(); };  // nur Anzeige ändern, nichts senden
+
+    // --- reine Bedienung der Seite
+    if (act === "tab") { this._tab[addr] = el.dataset.tab; return local(); }
+    if (act === "week-edit") {
+      const day = el.dataset.day;
+      const pts = dev.week_profile?.[day];
+      const known = pts?.length > 0;
+      const tpl = ["Samstag", "Sonntag"].includes(day) ? FACTORY_WEEKEND : FACTORY_WEEKDAY;
+      this._week[addr] = { day, segments: profileDay(known ? pts : tpl), template: !known, targets: new Set([day]) };
+      delete this._msg[addr];
+      return local();
+    }
+    if (w) {
+      const i = Number(el.dataset.i);
+      const s = w.segments[i];
+      if (act === "seg-t") { s.temperature = Math.max(4.5, Math.min(30.5, s.temperature + 0.5 * Number(el.dataset.dir))); return local(); }
+      if (act === "seg-h" || act === "seg-m") {
+        const [hh, mm] = s.to.split(":");
+        s.to = act === "seg-h" ? `${el.value}:${mm}` : `${hh}:${el.value}`;
+        return local();
+      }
+      if (act === "seg-del") { w.segments.splice(i, 1); return local(); }
+      if (act === "seg-add") {
+        const segs = w.segments;
+        let longest = 0;
+        segs.forEach((x, k) => { if (minutes(x.to) - minutes(x.from) > minutes(segs[longest].to) - minutes(segs[longest].from)) longest = k; });
+        const x = segs[longest];
+        const mid = Math.round((minutes(x.from) + minutes(x.to)) / 2 / 30) * 30;
+        segs.splice(longest, 0, { from: x.from, to: hhmm(mid), temperature: x.temperature });
+        return local();
+      }
+      if (act === "week-target") { const d = el.dataset.day; w.targets.has(d) ? w.targets.delete(d) : w.targets.add(d); return local(); }
+      if (act === "week-all") { w.targets = w.targets.size === 7 ? new Set() : new Set(WEEKDAYS); return local(); }
+      if (act === "week-cancel") { delete this._week[addr]; return local(); }
+      if (act === "week-copy") {
+        const pts = el.value ? this._copyPoints(dev, el.value) : null;
+        if (pts?.length) { w.segments = profileDay(pts); w.template = false; }
+        return local();
+      }
+    }
+
+    // --- Aktionen mit Funk/Integration
     try {
       if (act === "pair") {
         await this._ws("esphome_max/pair", { seconds: 60 });
+      } else if (act === "week-write") {
+        const segs = w.segments;
+        const points = segs.map((s, k) => (k === segs.length - 1 ? { temperature: s.temperature } : { temperature: s.temperature, until: s.to }));
+        setBusy("wird geschrieben …");
+        await this._ws("esphome_max/set_week", { address: addr, days: WEEKDAYS.filter((d) => w.targets.has(d)), points });
+        delete this._week[addr];
+        this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage erscheinen, sobald sie quittiert sind." };
       } else if (act === "vwt-link") {
         const sel = this.shadowRoot.getElementById(`vwt-${addr}`);
-        if (!sel?.value) { this._error = "Bitte zuerst einen Temperatursensor wählen."; this._render(); return; }
-        this._error = null;
+        if (!sel?.value) { this._error = "Bitte zuerst einen Temperatursensor wählen."; return this._render(); }
         setBusy("wird verknüpft …");
         await this._ws("esphome_max/set_vwt", { address: addr, entity_id: sel.value });
         delete this._pick[`vwt-${addr}`];
@@ -289,12 +491,10 @@ class EsphomeMaxPanel extends HTMLElement {
         setBusy("Verknüpfung wird gelöst …");
         await this._ws("esphome_max/set_vwt", { address: addr, entity_id: null });
       } else if (act === "vwc-add" || act === "vwc-del" || act === "vwc-clear") {
-        const dev = this._data.devices.find((d) => d.address === addr);
         let list = [...(dev?.vwc?.entity_ids || [])];
         if (act === "vwc-add") {
           const sel = this.shadowRoot.getElementById(`vwc-${addr}`);
-          if (!sel?.value) { this._error = "Bitte zuerst einen Fensterkontakt wählen."; this._render(); return; }
-          this._error = null;
+          if (!sel?.value) { this._error = "Bitte zuerst einen Fensterkontakt wählen."; return this._render(); }
           list.push(sel.value);
         } else if (act === "vwc-clear") {
           if (!confirm("Alle Fensterkontakte trennen? Die Verknüpfung am Thermostat wird gelöst.")) return;
@@ -320,8 +520,10 @@ class EsphomeMaxPanel extends HTMLElement {
         this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.entity } }));
         return;
       }
+      this._error = null;
     } catch (err) {
-      this._error = err.message || String(err);
+      if (addr && act === "week-write") this._msg[addr] = { text: err.message || String(err), bad: true };
+      else this._error = err.message || String(err);
     }
     el.blur();
     setTimeout(() => { if (addr) delete this._busy[addr]; }, 4000);
@@ -330,62 +532,142 @@ class EsphomeMaxPanel extends HTMLElement {
 
   _css() {
     return `
-      .section { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--divider-color); align-items:flex-start; }
-      .section .label { width:130px; flex-shrink:0; color: var(--secondary-text-color); padding-top:2px; }
-      .section .body { flex:1; min-width:0; display:flex; flex-direction:column; gap:8px; }
-      .linkrow { display:flex; align-items:center; gap:10px; padding:6px 10px; border-radius:8px; background: var(--secondary-background-color); }
-      .linkinfo { flex:1; min-width:0; overflow-wrap:anywhere; }
-      .pick { display:flex; gap:8px; align-items:center; }
-      .pick select { flex:1; min-width:0; width:100%; }
-      .linkinfo .eid { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:0; }
-      .linkinfo b { font-weight:600; }
-      .tablewrap { overflow-x:auto; }
-      td, th { white-space:nowrap; }
-      .right { display:flex; justify-content:flex-end; }
-      button.small-btn { padding:4px 12px; flex-shrink:0; }
-      @media (max-width: 600px) {
-        .section { flex-direction:column; gap:6px; align-items:stretch; }
-        .section .label { width:auto; font-weight:500; color: var(--primary-text-color); }
-        .page { padding: 8px; }
-        .card { padding: 12px; }
-        h2 { margin: 16px 4px 8px; }
-        .linkrow { padding:6px 8px; gap:8px; }
-        table { font-size: 0.8em; }
-        th, td { padding: 4px 6px; }
-        .col-data { display:none; }
-      }
-      .chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; flex:1; }
-      .chip { display:inline-flex; align-items:center; gap:4px; padding:2px 4px 2px 10px; border-radius:14px; background: var(--secondary-background-color); font-size:13px; }
-      .chip.open { background: rgba(255,152,0,.25); }
-      .chip .x { border:none; background:none; color: var(--secondary-text-color); cursor:pointer; font-size:16px; padding:0 6px; }
-      .small { font-size:12px; margin:-4px 0 6px; }
-      :host { display:block; background: var(--primary-background-color); min-height:100vh; color: var(--primary-text-color); }
-      .toolbar { display:flex; align-items:center; height:56px; padding:0 12px; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, white); font-size:20px; }
+      :host { display:block; background: var(--primary-background-color); height:100vh; color: var(--primary-text-color);
+        --mx-accent: var(--primary-color); --mx-muted: var(--secondary-text-color); --mx-div: var(--divider-color); --mx-card: var(--card-background-color, #1c1c1c);
+        display:flex; flex-direction:column; }
+      .toolbar { display:flex; align-items:center; height:56px; padding:0 12px; flex:none; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, white); font-size:20px; }
       .main-title { margin-left: 8px; }
-      .page { padding: 16px; max-width: 1400px; margin: 0 auto; }
-      h2 { font-weight: 400; margin: 24px 4px 8px; }
-      .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 12px; }
-      ha-card { display:block; margin-bottom: 12px; }
-      .card { padding: 16px; }
-      .title { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:4px; }
-      .name { font-size: 18px; flex: 1; min-width: 160px; }
-      input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
-      .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
-      .row label { width: 150px; color: var(--secondary-text-color); }
-      .row select { flex:1; min-width: 180px; }
-      .status { margin: 8px 0; line-height: 1.6; }
-      .muted { color: var(--secondary-text-color); font-size: 0.9em; }
-      .ok { color: var(--success-color); }
+      .page { flex:1; overflow-y:auto; padding: 16px; box-sizing:border-box; }
+      .page > * { max-width: 1400px; margin-left:auto; margin-right:auto; }
+      h2 { font-weight: 400; font-size: 20px; margin: 24px 4px 10px; }
+      .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr)); gap: 16px; align-items:start; }
+      ha-card { display:block; margin-bottom: 16px; overflow:hidden; }
+      .grid ha-card { margin-bottom: 0; }
+      .card { padding: 0; }
+      .muted { color: var(--mx-muted); }
+      .small { font-size: 12.5px; }
       .warn { color: var(--warning-color); }
-      .buttons { display:flex; gap:8px; flex-wrap:wrap; margin-top: 12px; align-items:center; }
-      button { font: inherit; cursor:pointer; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--primary-color); background: transparent; color: var(--primary-color); }
-      button:hover { background: var(--secondary-background-color); }
-      button.danger { border-color: var(--error-color); color: var(--error-color); }
-      .bar { height: 8px; background: var(--divider-color); border-radius: 4px; overflow:hidden; margin: 6px 0 10px; max-width: 400px; }
-      .bar > div { height: 100%; }
-      table { width:100%; border-collapse: collapse; font-size: 0.9em; }
-      th, td { text-align:left; padding: 4px 8px; border-bottom: 1px solid var(--divider-color); }
+
+      /* Kopf */
+      .dh { display:flex; align-items:center; gap:12px; padding:16px 18px 10px; }
+      .ic { width:40px; height:40px; border-radius:50%; flex:none; display:inline-flex; align-items:center; justify-content:center;
+        background: color-mix(in srgb, var(--mx-accent) 14%, transparent); color: var(--mx-accent); }
+      .ic.heat { background: color-mix(in srgb, #e8743b 18%, transparent); color: #e8743b; }
+      .dh .t { flex:1; min-width:0; }
+      .n { font-weight:600; font-size:17px; }
+      .k { color: var(--mx-muted); font-size:12.5px; margin-top:1px; }
+      input.name { font: inherit; font-weight:600; font-size:17px; color: inherit; background:none; border:1px solid transparent; border-radius:6px;
+        padding:2px 6px; margin-left:-7px; width:100%; box-sizing:border-box; }
+      input.name:hover { border-color: var(--mx-div); }
+      input.name:focus { outline:none; border-color: var(--mx-accent); background: var(--mx-card); }
+      .big { text-align:right; flex:none; }
+      .big .now { font-size:26px; font-weight:300; line-height:1; }
+
+      /* Tabs */
+      .tabs { display:flex; gap:2px; padding:0 12px; border-bottom:1px solid var(--mx-div); overflow-x:auto; scrollbar-width:none; }
+      .tabs::-webkit-scrollbar { display:none; }
+      .tab { border:0; background:none; padding:10px 12px; font: inherit; font-size:14px; color: var(--mx-muted); border-bottom:2px solid transparent;
+        white-space:nowrap; display:inline-flex; gap:6px; align-items:center; cursor:pointer; margin-bottom:-1px; }
+      .tab ha-icon { --mdc-icon-size:18px; }
+      .tab.on { color: var(--mx-accent); border-color: var(--mx-accent); font-weight:500; }
+      .body { padding: 12px 18px 16px; }
+
+      /* Zeilen */
+      .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-bottom:1px solid color-mix(in srgb, var(--mx-div) 55%, transparent); }
+      .row:last-of-type { border-bottom:0; }
+      .row .l { flex:1; min-width:0; font-size:14px; }
+      .row .l small { display:block; color: var(--mx-muted); font-size:12px; margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .row .v { display:flex; align-items:center; gap:8px; font-size:14px; text-align:right; }
+      .valve { width:80px; height:6px; border-radius:3px; background: var(--mx-div); overflow:hidden; }
+      .valve > div { height:100%; background:#e8743b; }
+      .chip { display:inline-block; border-radius:999px; padding:1px 9px; font-size:12px; font-weight:500; vertical-align:middle; }
+      .chip.ok { background: color-mix(in srgb, var(--success-color) 16%, transparent); color: var(--success-color); }
+      .chip.warn { background: color-mix(in srgb, var(--warning-color) 18%, transparent); color: var(--warning-color); }
+      .chip.bad { background: color-mix(in srgb, var(--error-color) 16%, transparent); color: var(--error-color); }
+
+      /* Bedienelemente */
+      select, input[type=text] { font: inherit; font-size:14px; padding:7px 12px; border-radius:999px; border:1px solid var(--mx-div); background: var(--mx-card); color: var(--primary-text-color); }
+      .btn { font: inherit; font-size:14px; font-weight:500; cursor:pointer; padding:7px 16px; border-radius:999px; border:1px solid var(--mx-accent); background:transparent; color: var(--mx-accent); white-space:nowrap; }
+      .btn.p { background: var(--mx-accent); color: var(--text-primary-color, #fff); }
+      .btn.sm { padding:5px 14px; font-size:13px; }
+      .btn.danger { border-color: var(--error-color); color: var(--error-color); }
+      .btn:disabled { opacity:.45; cursor:default; }
+      .foot { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:14px; }
+      .foot a { text-decoration:none; }
+      .grow { flex:1; }
+      .note { margin-top:10px; padding:8px 12px; border-radius:10px; font-size:13px; background: color-mix(in srgb, var(--mx-accent) 10%, transparent); display:flex; gap:6px; align-items:center; }
+      .note ha-icon { --mdc-icon-size:16px; }
+      .note.bad { background: color-mix(in srgb, var(--error-color) 12%, transparent); color: var(--error-color); }
+      .note.warn { background: color-mix(in srgb, var(--warning-color) 14%, transparent); }
+      .note.ok { background: color-mix(in srgb, var(--success-color) 14%, transparent); color: var(--success-color); }
+      .hint { font-size:12.5px; color: var(--mx-muted); margin:4px 0 2px; }
+      .hint.center { text-align:center; margin-top:10px; }
+
+      /* Verknüpfungen */
+      h4 { display:flex; align-items:center; gap:8px; margin:14px 0 8px; font-size:14px; font-weight:500; }
+      h4:first-child { margin-top:4px; }
+      h4 ha-icon { --mdc-icon-size:18px; color: var(--mx-muted); }
+      .item { display:flex; align-items:center; gap:12px; padding:10px 12px; margin-bottom:8px; border-radius:12px; background: var(--secondary-background-color); }
+      .item .info { flex:1; min-width:0; font-size:14px; }
+      .item .eid { color: var(--mx-muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
+      .pick { display:flex; gap:8px; align-items:center; margin:4px 0; }
+      .pick select { flex:1; min-width:0; }
+
+      /* Wochenprogramm (wie eq3_max) */
+      .week { display:grid; grid-template-columns: 26px 1fr; gap:7px 8px; align-items:center; font-size:12.5px; margin-top:4px; }
+      .dl { color: var(--mx-muted); }
+      .bar { display:flex; height:24px; border-radius:6px; overflow:hidden; cursor:pointer; border:0; padding:0; outline:2px solid transparent; outline-offset:2px; background: var(--mx-div); }
+      .bar.sel { outline-color: var(--mx-accent); }
+      .bar.writing { opacity:.55; }
+      .bar span { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; font-weight:500; overflow:hidden; }
+      .bar .unknown { flex:1; color: var(--mx-muted); }
+      .axis { display:flex; justify-content:space-between; font-size:10.5px; color: var(--mx-muted); grid-column:2; }
+      .edit { margin-top:16px; border:1px solid var(--mx-div); border-radius:14px; padding:12px 14px; }
+      .edit h4 { margin:0 0 8px; flex-wrap:wrap; }
+      .pt { display:flex; align-items:center; gap:8px; padding:5px 0; font-size:14px; }
+      .pt .from { width:44px; color: var(--mx-muted); font-variant-numeric: tabular-nums; }
+      .pt .dash { color: var(--mx-muted); }
+      .pt .time { display:inline-flex; align-items:center; gap:2px; width:auto; }
+      .tsel { font: inherit; font-size:14px; padding:3px 2px; border-radius:6px; border:1px solid var(--mx-div); background: var(--mx-card); color: inherit; }
+      .st { display:inline-flex; align-items:center; border:1px solid var(--mx-div); border-radius:999px; margin-left:auto; }
+      .st button { border:0; background:none; color: inherit; width:32px; height:32px; font-size:18px; cursor:pointer; border-radius:50%; }
+      .st button:disabled { opacity:.35; cursor:default; }
+      .st span { min-width:64px; text-align:center; font-weight:500; font-size:14px; }
+      .del, .delph { border:0; background:none; color: var(--mx-muted); cursor:pointer; font-size:18px; width:28px; flex:none; }
+      .link { border:0; background:none; color: var(--mx-accent); cursor:pointer; font: inherit; font-size:13px; padding:6px 0; }
+      .days { display:flex; gap:5px; flex-wrap:wrap; align-items:center; margin-top:10px; font-size:12.5px; color: var(--mx-muted); }
+      .days > span { margin-right:4px; }
+      .d { border:1px solid var(--mx-div); border-radius:999px; padding:4px 10px; font: inherit; font-size:12.5px; background:none; color: var(--primary-text-color); cursor:pointer; }
+      .d.on { background: var(--mx-accent); border-color: var(--mx-accent); color: var(--text-primary-color, #fff); }
+      select.copy { max-width: 220px; }
+
+      /* Funkbrücke */
+      .airtime { display:flex; justify-content:space-between; font-size:14px; }
+      .meter { height:8px; background: var(--mx-div); border-radius:4px; overflow:hidden; margin:8px 0; }
+      .meter > div { height:100%; }
+
+      /* Telegramme */
+      .tablewrap { overflow-x:auto; }
+      table { width:100%; border-collapse:collapse; font-size:13px; }
+      th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--mx-div); white-space:nowrap; }
+      th { color: var(--mx-muted); font-weight:500; }
       .mono { font-family: monospace; }
+
+      @media (max-width: 600px) {
+        .page { padding: 8px; }
+        h2 { margin: 18px 6px 8px; }
+        .dh { padding: 14px 14px 8px; }
+        .body { padding: 10px 14px 14px; }
+        .tabs { padding: 0 6px; }
+        .tab { padding: 10px 10px; }
+        .tab span { display:none; }
+        .tab.on span { display:inline; }
+        .foot .btn { flex: 1 1 auto; }
+        .foot .grow { display:none; }
+        .col-data { display:none; }
+        select.copy { max-width:none; flex: 1 1 100%; }
+        .st span { min-width:58px; }
+      }
     `;
   }
 }

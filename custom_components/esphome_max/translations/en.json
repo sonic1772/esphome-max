@@ -147,6 +147,28 @@
           "description": "Nur bei mehreren Funkbrücken nötig"
         }
       }
+    },
+    "set_week_profile": {
+      "name": "Write week program",
+      "description": "Writes one day program to one or more weekdays. Each day is one radio telegram (two from 8 periods).",
+      "fields": {
+        "address": {
+          "name": "Address",
+          "description": "Thermostat address, e.g. 08FD79"
+        },
+        "weekday": {
+          "name": "Weekdays",
+          "description": "Montag … Sonntag (German names)"
+        },
+        "profile": {
+          "name": "Program",
+          "description": "List of {temperature, until}; the last entry lasts until 24:00"
+        },
+        "entry_id": {
+          "name": "Radio bridge",
+          "description": "Only needed with several bridges"
+        }
+      }
     }
   }
 }

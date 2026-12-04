@@ -66,7 +66,12 @@ class MaxDevice:
     # Virtuelles Wandthermostat / virtueller Fensterkontakt: {"address": int, "entity_id": str, "linked": bool}
     vwt: dict | None = None
     vwc: dict | None = None
+    # Wochenprogramm, wie es das Gerät zuletzt quittiert hat: {"Montag": [{"temperature", "until"}], …}
+    # (das Gerät meldet sein Programm nicht; unbekannte Tage fehlen)
+    week_profile: dict = field(default_factory=dict)
     # Laufzeit
+    week_writing: set = field(default_factory=set)
+    week_error: str | None = None
     state: P.DeviceState = field(default_factory=P.DeviceState)
     rssi: float | None = None
     last_seen: float | None = None
@@ -92,6 +97,7 @@ class MaxDevice:
             "settings": self.settings,
             "vwt": self.vwt,
             "vwc": self.vwc,
+            "week_profile": self.week_profile,
         }
 
     @classmethod
@@ -106,6 +112,7 @@ class MaxDevice:
             settings=settings,
             vwt=d.get("vwt"),
             vwc=_migrate_vwc(d.get("vwc")),
+            week_profile=d.get("week_profile") or {},
         )
 
 
@@ -432,6 +439,42 @@ class MaxHub:
 
     async def async_display_actual(self, address: int, actual: bool) -> None:
         await self.async_send(address, P.SET_DISPLAY_ACTUAL_TEMPERATURE, b"\x04" if actual else b"\x00")
+
+    async def async_set_week_profile(self, address: int, days: list[str], points: list[dict]) -> None:
+        """Wochenprogramm für die angegebenen Tage schreiben. Ein Tag gilt erst als übernommen,
+        wenn alle seine Telegramme quittiert sind; bis dahin steht er in week_writing."""
+        dev = self.devices[address]
+        if not dev.is_radiator and not dev.is_wall:
+            raise ValueError("Wochenprogramm gibt es nur für Thermostate")
+        day_points = P.normalize_day(points)  # wirft ValueError mit verständlichem Text
+        days = [d for d in P.WEEKDAYS if d in days]  # Reihenfolge wie im Gerät, Unbekanntes raus
+        if not days:
+            raise ValueError("Kein Wochentag gewählt")
+        dev.week_error = None
+        for day in days:
+            parts = P.week_profile_parts(day, day_points)
+            dev.week_writing.add(day)
+            pending = {"left": len(parts), "failed": False}
+
+            def done(result: str, day=day, pending=pending) -> None:
+                if pending["failed"]:
+                    return
+                if result in ("acked", "sent"):
+                    pending["left"] -= 1
+                    if pending["left"] == 0:
+                        dev.week_profile[day] = [dict(p) for p in day_points]
+                        dev.week_writing.discard(day)
+                        self.hass.async_create_task(self.async_save())
+                        self._signal(address)
+                else:
+                    pending["failed"] = True
+                    dev.week_writing.discard(day)
+                    dev.week_error = f"{day}: keine Quittung vom Thermostat ({result})"
+                    self._signal(address)
+
+            for part in parts:
+                await self.async_send(address, P.CONFIG_WEEK_PROFILE, part, on_result=done)
+        self._signal(address)
 
     async def async_send_time(self, address: int) -> None:
         await self.async_send(address, P.TIME_INFORMATION, P.time_information(dt_util.now()), wake=False)

@@ -155,3 +155,78 @@ def time_information(now: dt.datetime) -> bytes:
     return bytes(
         [now.year - 2000, now.day, now.hour, now.minute | ((mon & 0x0C) << 4), now.second | ((mon & 0x03) << 6)]
     )
+
+
+# --- Wochenprogramm (ConfigWeekProfile 0x10) ------------------------------------------------
+# Pro Tag bis zu 13 Punkte „Temperatur bis hh:mm“ als 16-Bit-Wort (Temperatur in halben Grad << 9
+# | Minuten / 5). Teil 0 trägt 7 Punkte, Teil 1 die übrigen 6; aufgefüllt wird mit dem letzten
+# Punkt. Erstes Nutzbyte: Teil << 4 | Tag (0 = Samstag … 6 = Freitag). Wie FHEM 10_MAX / eq3_max.
+WEEKDAYS = ("Samstag", "Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag")
+WEEK_POINTS = 13
+WEEK_PART_POINTS = 7
+DAY_END = 24 * 60
+
+# Werksprogramm (nach dem Zurücksetzen): Mo–Fr 17/21/17/21/17, Sa+So 17/21/17
+_FACTORY_WEEKEND = [{"temperature": 17.0, "until": "06:00"}, {"temperature": 21.0, "until": "22:00"}, {"temperature": 17.0, "until": "24:00"}]
+_FACTORY_WEEKDAY = [
+    {"temperature": 17.0, "until": "06:00"}, {"temperature": 21.0, "until": "09:00"}, {"temperature": 17.0, "until": "17:00"},
+    {"temperature": 21.0, "until": "23:00"}, {"temperature": 17.0, "until": "24:00"},
+]
+FACTORY_WEEK = {d: (_FACTORY_WEEKEND if d in ("Samstag", "Sonntag") else _FACTORY_WEEKDAY) for d in WEEKDAYS}
+
+
+def parse_until(value) -> int:
+    """hh:mm → Minuten seit Mitternacht; 00:00 und 24:00 bedeuten Tagesende."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        total = value
+    else:
+        parts = str(value).strip().split(":")
+        if len(parts) == 3 and parts[2] in ("0", "00"):
+            parts = parts[:2]
+        if len(parts) != 2:
+            raise ValueError(f"Uhrzeit hh:mm erwartet, nicht {value!r}")
+        hh, mm = int(parts[0]), int(parts[1])
+        if not (0 <= hh <= 24 and 0 <= mm < 60):
+            raise ValueError(f"Uhrzeit 00:00–24:00 erwartet, nicht {value!r}")
+        total = hh * 60 + mm
+    if not 0 <= total <= DAY_END:
+        raise ValueError(f"Uhrzeit 00:00–24:00 erwartet, nicht {value!r}")
+    return DAY_END if total == 0 else total
+
+
+def format_until(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def normalize_day(points: list[dict]) -> list[dict]:
+    """Prüft einen Tag und gibt ihn einheitlich zurück ({temperature, until "hh:mm"}, letzter bis 24:00)."""
+    if not 1 <= len(points) <= WEEK_POINTS:
+        raise ValueError(f"1 bis {WEEK_POINTS} Zeiträume pro Tag")
+    out = []
+    last = 0
+    for i, p in enumerate(points):
+        temp = float(p["temperature"])
+        if not 4.5 <= temp <= 30.5 or (temp * 2) % 1:
+            raise ValueError(f"Temperatur {temp} °C: 4,5–30,5 °C in 0,5er-Schritten")
+        until = DAY_END if i == len(points) - 1 else parse_until(p.get("until", "24:00"))
+        if until % 5:
+            raise ValueError("Endzeiten nur in 5-Minuten-Schritten")
+        if until <= last:
+            raise ValueError("Die Endzeiten müssen aufsteigen")
+        last = until
+        out.append({"temperature": temp, "until": format_until(until)})
+    if parse_until(out[-1]["until"]) != DAY_END:
+        raise ValueError("Der letzte Zeitraum muss um 24:00 enden")
+    return out
+
+
+def week_profile_parts(day: str, points: list[dict]) -> list[bytes]:
+    """Nutzdaten der Telegramme für einen Tag (1 Telegramm bis 7 Zeiträume, sonst 2)."""
+    day_idx = WEEKDAYS.index(day)
+    pts = normalize_day(points)
+    words = [(int(p["temperature"] * 2) << 9) | (parse_until(p["until"]) // 5) for p in pts]
+    padded = words + [words[-1]] * (WEEK_POINTS - len(words))
+    parts = [padded[:WEEK_PART_POINTS]]
+    if len(words) > WEEK_PART_POINTS:
+        parts.append(padded[WEEK_PART_POINTS:])
+    return [bytes([(i << 4) | day_idx]) + b"".join(w.to_bytes(2, "big") for w in part) for i, part in enumerate(parts)]
