@@ -171,7 +171,7 @@ Stand: ungetestet am echten System (in einer HA-Testumgebung mit simulierter Fun
 
 - culfw `rf_moritz.c` (Funkparameter)
 - FHEM `10_MAX.pm` / `14_CUL_MAX.pm` (Nachrichtenformat)
-- ma-schmitz/eq3_max (Protokoll, ACK-Timing)
+- ma-schmitz/eq3_max (Protokoll, ACK-Timing, Wochenprogramm-Kodierung und -Darstellung; MIT-Lizenz)
 
 ## Lizenz
 
