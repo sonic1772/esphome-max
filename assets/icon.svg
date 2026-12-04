@@ -1,30 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="hsl(208,72%,50%)"/>
-      <stop offset="0.42" stop-color="hsl(178,62%,42%)"/>
-      <stop offset="0.72" stop-color="hsl(40,80%,52%)"/>
-      <stop offset="1" stop-color="hsl(18,82%,55%)"/>
-    </linearGradient>
-  </defs>
-  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#g)"/>
-  <!-- Funkwellen -->
-  <g fill="none" stroke="#fff" stroke-width="24" stroke-linecap="round" opacity="0.95">
-    <path d="M318 112 a56 56 0 0 1 56 56"/>
-    <path d="M318 64 a104 104 0 0 1 104 104"/>
-  </g>
-  <circle cx="318" cy="168" r="18" fill="#fff"/>
-  <!-- Heizkörper -->
-  <g fill="#fff">
-    <rect x="96" y="216" width="248" height="22" rx="11"/>
-    <rect x="96" y="388" width="248" height="22" rx="11"/>
-    <rect x="104" y="196" width="40" height="236" rx="20"/>
-    <rect x="164" y="196" width="40" height="236" rx="20"/>
-    <rect x="224" y="196" width="40" height="236" rx="20"/>
-    <rect x="284" y="196" width="40" height="236" rx="20"/>
-  </g>
-  <!-- Thermostatkopf -->
-  <rect x="344" y="270" width="34" height="30" rx="6" fill="#fff"/>
-  <rect x="372" y="236" width="64" height="98" rx="22" fill="#fff"/>
-  <rect x="388" y="252" width="32" height="10" rx="5" fill="hsl(22,80%,55%)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="hsl(18,82%,55%)"/>
+  <rect x="62" y="232" width="70" height="48" rx="10" fill="#fff" opacity=".85"/>
+  <rect x="124" y="206" width="34" height="100" rx="10" fill="#fff"/>
+  <rect x="146" y="160" width="206" height="192" rx="48" fill="#fff"/>
+  <text x="249" y="306" font-family="Arial Black, Arial, sans-serif" font-size="150" font-weight="900" fill="hsl(18,82%,55%)" text-anchor="middle">!</text>
+  <g fill="none" stroke="#fff" stroke-width="22" stroke-linecap="round"><path d="M374 214 a60 60 0 0 1 0 84"/><path d="M410 178 a110 110 0 0 1 0 156"/></g>
 </svg>
