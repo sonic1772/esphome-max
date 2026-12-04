@@ -9,10 +9,22 @@ Das Funkprotokoll läuft komplett auf dem ESP. Quittungen (ACKs) gehen damit inn
 | Stufe | Inhalt | Status |
 |---|---|---|
 | 1 | Mithören: Telegramme empfangen, dekodieren, loggen, Geräteübersicht | **fertig, getestet** |
-| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar), `climate`-Entitäten | **funktioniert (erster Test 03.12.2026)** |
-| 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | **in Arbeit, ungetestet** |
-| 4 | Einstellungen (Komfort, Eco, Offset, Fenster-auf, Boost, Entkalkung, Min/Max), virtuelle Fensterkontakte, echte Fensterkontakte (mithören), Wandthermostate (Steuern, Verknüpfen, Anzeige Ist/Soll) | **programmiert, ungetestet** |
-| 5 | Begleit-Integration (HACS) mit eigener Seitenleisten-Seite: Geräte werden zur Laufzeit angelegt (kein Neukompilieren), Anlernen, Sensoren per Auswahl verknüpfen. Der ESP speichert dafür bereits die Liste der angelernten Geräte | geplant |
+| 2 | Thermostate steuern: Anlernen, ACKs, Solltemperatur/Modus, Sendezeitbremse (zum Testen abschaltbar) | **fertig, getestet** |
+| 3 | Virtuelles Wandthermostat mit HA-Sensor als Quelle | **fertig, getestet** |
+| 4 | Virtuelle Fensterkontakte (auch mehrere Fenster pro Heizkörper) | **fertig, getestet** |
+| 5 | Begleit-Integration (HACS) mit Seite „MAX! Heizung“: Geräte zur Laufzeit (kein Neukompilieren), Anlernen, Verknüpfungen, Gerätekarten mit Tabs | **fertig, im Einsatz** |
+| 6 | Wochenprogramm schreiben (Editor nach dem Vorbild von eq3_max, Übernahme aus eq3_max) | **fertig, getestet** |
+| 7 | Einstellungen (Komfort, Eco, Offset, Fenster-auf, Boost …), echte Fensterkontakte (mithören), Wandthermostate (Steuern, Verknüpfen, Anzeige Ist/Soll) | programmiert, noch ungetestet |
+
+**Offene Punkte**
+
+- Verknüpfung lösen (`RemoveLinkPartner`) wird vom Thermostat teils abgelehnt – wird untersucht
+- Wochenprogramm: bei fehlender Quittung automatisch nachsenden, Sendezeit sparen (nur das erste Telegramm mit Weckruf)
+- Einstellungen für Wandthermostate, Gruppen (mehrere Heizkörper pro Raum)
+- Releases mit Versionsnummer für HACS
+- Anpassungen an kommende HA-Änderungen (Gerätesuche im Device Registry, `native_*`-Temperaturen)
+
+Die ESPHome-YAML braucht seit der Begleit-Integration nur noch die Funkbrücke (`max_rf:` mit `api_bridge: true`); Thermostate, Verknüpfungen und Wochenprogramm verwaltet die Integration. Die `climate:`-Beispiele weiter unten funktionieren weiterhin, wenn man ohne Integration arbeiten möchte.
 
 Seit Stufe 2 bringt die Komponente einen eigenen CC1101-Treiber mit (Registerwerte wie culfw `rf_moritz`). Der `cc1101:`-Block der offiziellen ESPHome-Komponente wird nicht mehr gebraucht – die Pins stehen direkt unter `max_rf:`. Grund: Für schlafende Thermostate braucht es eine 1 s lange Präambel („Weckruf“), das kann die offizielle Komponente nicht.
 
