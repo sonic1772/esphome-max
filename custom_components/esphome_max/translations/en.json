@@ -4,7 +4,9 @@
       "user": {
         "title": "MAX!-Funkbrücke auswählen",
         "description": "ESPHome-Geräte mit `api_bridge: true` unter `max_rf:`.",
-        "data": {"service_prefix": "Funkbrücke"}
+        "data": {
+          "service_prefix": "Funkbrücke"
+        }
       }
     },
     "abort": {
@@ -14,57 +16,136 @@
   },
   "entity": {
     "sensor": {
-      "device_temperature": {"name": "Temperatur am Gerät"},
-      "valve": {"name": "Ventil"},
-      "rssi": {"name": "Empfang"}
+      "device_temperature": {
+        "name": "Temperatur am Gerät"
+      },
+      "valve": {
+        "name": "Ventil"
+      },
+      "rssi": {
+        "name": "Empfang"
+      },
+      "links": {
+        "name": "Linked to"
+      }
     },
     "number": {
-      "comfort_temperature": {"name": "Komforttemperatur"},
-      "eco_temperature": {"name": "Eco-Temperatur"},
-      "temperature_offset": {"name": "Temperatur-Offset"},
-      "window_open_temperature": {"name": "Fenster-auf-Temperatur"},
-      "window_open_duration": {"name": "Fenster-auf-Dauer"},
-      "boost_duration": {"name": "Boost-Dauer"},
-      "boost_valve": {"name": "Boost-Ventilstellung"}
+      "comfort_temperature": {
+        "name": "Komforttemperatur"
+      },
+      "eco_temperature": {
+        "name": "Eco-Temperatur"
+      },
+      "temperature_offset": {
+        "name": "Temperatur-Offset"
+      },
+      "window_open_temperature": {
+        "name": "Fenster-auf-Temperatur"
+      },
+      "window_open_duration": {
+        "name": "Fenster-auf-Dauer"
+      },
+      "boost_duration": {
+        "name": "Boost-Dauer"
+      },
+      "boost_valve": {
+        "name": "Boost-Ventilstellung"
+      }
     },
     "button": {
-      "status": {"name": "Status abfragen"},
-      "send_settings": {"name": "Einstellungen senden"},
-      "send_time": {"name": "Uhrzeit senden"}
+      "status": {
+        "name": "Status abfragen"
+      },
+      "send_settings": {
+        "name": "Einstellungen senden"
+      },
+      "send_time": {
+        "name": "Uhrzeit senden"
+      },
+      "unlink_vwt": {
+        "name": "Unlink room temperature"
+      },
+      "unlink_vwc": {
+        "name": "Unlink window contacts"
+      }
     },
     "switch": {
-      "display_actual": {"name": "Ist-Temperatur anzeigen"}
+      "display_actual": {
+        "name": "Ist-Temperatur anzeigen"
+      }
     }
   },
   "services": {
     "pair": {
       "name": "Anlernen",
       "description": "Öffnet an der Funkbrücke ein Anlernfenster. Danach am Gerät Boost > 3 s halten.",
-      "fields": {"seconds": {"name": "Dauer", "description": "Sekunden (10–300)"}, "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}}
+      "fields": {
+        "seconds": {
+          "name": "Dauer",
+          "description": "Sekunden (10–300)"
+        },
+        "entry_id": {
+          "name": "Funkbrücke",
+          "description": "Nur bei mehreren Funkbrücken nötig"
+        }
+      }
     },
     "forget": {
       "name": "Gerät entfernen",
       "description": "Entfernt ein Gerät aus der Integration und der Geräteliste der Funkbrücke (am Gerät selbst ändert sich nichts).",
-      "fields": {"address": {"name": "Adresse", "description": "Hex, z. B. 08FD79"}, "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}}
+      "fields": {
+        "address": {
+          "name": "Adresse",
+          "description": "Hex, z. B. 08FD79"
+        },
+        "entry_id": {
+          "name": "Funkbrücke",
+          "description": "Nur bei mehreren Funkbrücken nötig"
+        }
+      }
     },
     "virtual_wall_thermostat": {
       "name": "Virtuelles Wandthermostat",
       "description": "Raumtemperatur eines Sensors ans Heizkörperthermostat schicken. Ohne virtuelle Adresse/Sensor wird es entfernt.",
       "fields": {
-        "address": {"name": "Heizkörperthermostat", "description": "Adresse, z. B. 08FD79"},
-        "virtual_address": {"name": "Virtuelle Adresse", "description": "Eigene, eindeutige Adresse, z. B. 4D4201"},
-        "entity_id": {"name": "Temperatursensor", "description": "Sensor mit der Raumtemperatur"},
-        "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}
+        "address": {
+          "name": "Heizkörperthermostat",
+          "description": "Adresse, z. B. 08FD79"
+        },
+        "virtual_address": {
+          "name": "Virtuelle Adresse",
+          "description": "Eigene, eindeutige Adresse, z. B. 4D4201"
+        },
+        "entity_id": {
+          "name": "Temperatursensor",
+          "description": "Sensor mit der Raumtemperatur"
+        },
+        "entry_id": {
+          "name": "Funkbrücke",
+          "description": "Nur bei mehreren Funkbrücken nötig"
+        }
       }
     },
     "virtual_window_contact": {
       "name": "Virtueller Fensterkontakt",
       "description": "Kontakt (an = offen) als MAX!-Fensterkontakt ans Heizkörperthermostat melden. Ohne virtuelle Adresse/Kontakt wird er entfernt.",
       "fields": {
-        "address": {"name": "Heizkörperthermostat", "description": "Adresse, z. B. 08FD79"},
-        "virtual_address": {"name": "Virtuelle Adresse", "description": "Eigene, eindeutige Adresse, z. B. 4D4301"},
-        "entity_id": {"name": "Contacts", "description": "One or more binary_sensors (on = open). Open as soon as one is open; empty = remove"},
-        "entry_id": {"name": "Funkbrücke", "description": "Nur bei mehreren Funkbrücken nötig"}
+        "address": {
+          "name": "Heizkörperthermostat",
+          "description": "Adresse, z. B. 08FD79"
+        },
+        "virtual_address": {
+          "name": "Virtuelle Adresse",
+          "description": "Eigene, eindeutige Adresse, z. B. 4D4301"
+        },
+        "entity_id": {
+          "name": "Contacts",
+          "description": "One or more binary_sensors (on = open). Open as soon as one is open; empty = remove"
+        },
+        "entry_id": {
+          "name": "Funkbrücke",
+          "description": "Nur bei mehreren Funkbrücken nötig"
+        }
       }
     }
   }

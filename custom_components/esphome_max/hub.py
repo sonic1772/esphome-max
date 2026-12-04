@@ -509,6 +509,44 @@ class MaxHub:
         await self.async_save()
         self._signal(address)
 
+    def entity_name(self, entity_id: str) -> str:
+        """Anzeigename eines Sensors (wie in HA), sonst die Entitäts-ID."""
+        st = self.hass.states.get(entity_id)
+        if st is not None and st.name:
+            return st.name
+        return entity_id
+
+    def link_summary(self, dev: MaxDevice) -> dict[str, Any]:
+        """Klartext, womit das Thermostat verknüpft ist."""
+        out: dict[str, Any] = {}
+        if dev.vwt:
+            out["raumtemperatur"] = self.entity_name(dev.vwt["entity_id"])
+            out["raumtemperatur_entity"] = dev.vwt["entity_id"]
+            out["raumtemperatur_status"] = "verknüpft" if dev.vwt.get("linked") else "wartet auf Bestätigung"
+            out["virtuelles_wandthermostat"] = fmt(dev.vwt["address"])
+        if dev.vwc:
+            out["fensterkontakte"] = [self.entity_name(e) for e in dev.vwc.get("entity_ids", [])]
+            out["fensterkontakte_entities"] = list(dev.vwc.get("entity_ids", []))
+            out["fensterkontakte_status"] = "verknüpft" if dev.vwc.get("linked") else "wartet auf Bestätigung"
+            out["virtueller_fensterkontakt"] = fmt(dev.vwc["address"])
+        return out
+
+    def link_text(self, dev: MaxDevice) -> str:
+        parts = []
+        if dev.vwt:
+            p = f"Raumtemperatur: {self.entity_name(dev.vwt['entity_id'])}"
+            if not dev.vwt.get("linked"):
+                p += " (wartet)"
+            parts.append(p)
+        if dev.vwc and dev.vwc.get("entity_ids"):
+            names = ", ".join(self.entity_name(e) for e in dev.vwc["entity_ids"])
+            p = f"Fenster: {names}"
+            if not dev.vwc.get("linked"):
+                p += " (wartet)"
+            parts.append(p)
+        text = " · ".join(parts) if parts else "keine"
+        return text if len(text) <= 255 else text[:252] + "…"
+
     def vwc_open(self, dev: MaxDevice) -> bool | None:
         """Zusammengefasster Fensterzustand: offen, sobald ein Sensor offen ist.
 

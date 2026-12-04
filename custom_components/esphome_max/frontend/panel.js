@@ -34,6 +34,7 @@ class EsphomeMaxPanel extends HTMLElement {
     this._data = null;
     this._error = null;
     this._busy = {};
+    this._pick = {}; // gewählte, noch nicht bestätigte Sensoren (überlebt das Neuzeichnen alle 5 s)
   }
 
   set hass(hass) {
@@ -135,28 +136,55 @@ class EsphomeMaxPanel extends HTMLElement {
       const vwt = dev.vwt;
       const vwc = dev.vwc;
       const contacts = vwc?.entity_ids || [];
-      const vwtState = vwt ? (vwt.linked ? `<span class="ok">verknüpft (${vwt.address})</span>` : `<span class="warn">wartet auf Bestätigung (${vwt.address})</span>`) : "";
-      const vwcState = vwc ? (vwc.linked ? `<span class="ok">verknüpft (${vwc.address})</span>` : `<span class="warn">wartet auf Bestätigung (${vwc.address})</span>`) : "";
-      virt = `
-        <div class="row">
-          <label>Raumtemperatur von</label>
-          <select data-act="vwt" data-addr="${dev.address}">${this._sensorOptions(vwt?.entity_id, "temperature")}</select>
-          ${vwtState}
-        </div>
-        <div class="row">
-          <label>Fensterkontakte</label>
-          <div class="chips">
-            ${contacts.map((eid) => {
-              const s = this._hass.states[eid];
-              const open = s?.state === "on";
-              return `<span class="chip ${open ? "open" : ""}">${esc(s?.attributes.friendly_name || eid)} · ${open ? "offen" : s?.state === "off" ? "zu" : esc(s?.state || "?")}
-                <button class="x" title="entfernen" data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">×</button></span>`;
-            }).join("")}
-            <select data-act="vwc-add" data-addr="${dev.address}">${this._sensorOptions(null, "contact", contacts, contacts.length ? "+ weiteres Fenster" : "– keiner – (hinzufügen)")}</select>
-            ${vwcState}
+      const nameOf = (eid) => this._hass.states[eid]?.attributes.friendly_name || eid;
+      const status = (v) => v.linked
+        ? `<span class="ok">✔ verknüpft</span>`
+        : `<span class="warn">⏳ wartet auf Bestätigung vom Thermostat</span>`;
+
+      // Raumtemperatur (virtuelles Wandthermostat)
+      let vwtHtml;
+      if (vwt) {
+        const t = this._hass.states[vwt.entity_id];
+        const val = t ? ` · ${esc(t.state)} °C` : "";
+        vwtHtml = `
+          <div class="linkbox">
+            <div><b>${esc(nameOf(vwt.entity_id))}</b>${val}</div>
+            <div class="muted small">${status(vwt)} · virtuelles Wandthermostat ${esc(vwt.address)} · ${esc(vwt.entity_id)}</div>
           </div>
-        </div>
-        ${contacts.length > 1 ? `<div class="muted small">Ein virtueller Kontakt für alle: offen, sobald eines der Fenster offen ist.</div>` : ""}`;
+          <button class="danger" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`;
+      } else {
+        vwtHtml = `
+          <span class="muted">nicht verknüpft – Thermostat regelt nach eigenem Fühler</span>
+          <div class="pick">
+            <select id="vwt-${dev.address}" data-pick="vwt-${dev.address}">${this._sensorOptions(this._pick[`vwt-${dev.address}`], "temperature", [], "Sensor wählen …")}</select>
+            <button data-act="vwt-link" data-addr="${dev.address}">Verknüpfen</button>
+          </div>`;
+      }
+
+      // Fensterkontakte (ein virtueller Kontakt für alle Fenster)
+      let vwcHtml = "";
+      if (vwc) {
+        vwcHtml += `<div class="muted small">${status(vwc)} · virtueller Fensterkontakt ${esc(vwc.address)}${contacts.length > 1 ? " · offen, sobald eines der Fenster offen ist" : ""}</div>`;
+        vwcHtml += contacts.map((eid) => {
+          const st = this._hass.states[eid];
+          const open = st?.state === "on";
+          const stTxt = open ? "offen" : st?.state === "off" ? "zu" : esc(st?.state || "?");
+          return `<div class="linkrow"><span><b>${esc(nameOf(eid))}</b> · <span class="${open ? "warn" : ""}">${stTxt}</span> <span class="muted small">${esc(eid)}</span></span>
+            <button data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">Trennen</button></div>`;
+        }).join("");
+      } else {
+        vwcHtml += `<span class="muted">nicht verknüpft</span>`;
+      }
+      vwcHtml += `
+        <div class="pick">
+          <select id="vwc-${dev.address}" data-pick="vwc-${dev.address}">${this._sensorOptions(this._pick[`vwc-${dev.address}`], "contact", contacts, contacts.length ? "weiteres Fenster wählen …" : "Kontakt wählen …")}</select>
+          <button data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
+          ${contacts.length > 1 ? `<button class="danger" data-act="vwc-clear" data-addr="${dev.address}">Alle trennen</button>` : ""}
+        </div>`;
+
+      virt = `
+        <div class="section"><div class="label">Raumtemperatur von</div><div class="body">${vwtHtml}</div></div>
+        <div class="section"><div class="label">Fensterkontakte</div><div class="body">${vwcHtml}</div></div>`;
     }
 
     const busy = this._busy[dev.address] ? `<span class="muted">${esc(this._busy[dev.address])}</span>` : "";
@@ -230,6 +258,9 @@ class EsphomeMaxPanel extends HTMLElement {
 
     const menu = root.querySelector("ha-menu-button");
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
+    root.querySelectorAll("select[data-pick]").forEach((el) => {
+      el.addEventListener("change", () => { this._pick[el.dataset.pick] = el.value; });
+    });
     root.querySelectorAll("[data-act]").forEach((el) => {
       const ev = el.tagName === "SELECT" || el.tagName === "INPUT" ? "change" : "click";
       el.addEventListener(ev, (e) => this._onAction(e, el));
@@ -243,21 +274,35 @@ class EsphomeMaxPanel extends HTMLElement {
     try {
       if (act === "pair") {
         await this._ws("esphome_max/pair", { seconds: 60 });
-      } else if (act === "vwt") {
+      } else if (act === "vwt-link") {
+        const sel = this.shadowRoot.getElementById(`vwt-${addr}`);
+        if (!sel?.value) { this._error = "Bitte zuerst einen Temperatursensor wählen."; this._render(); return; }
+        this._error = null;
         setBusy("wird verknüpft …");
-        await this._ws("esphome_max/set_vwt", { address: addr, entity_id: el.value || null });
-      } else if (act === "vwc-add" || act === "vwc-del") {
+        await this._ws("esphome_max/set_vwt", { address: addr, entity_id: sel.value });
+        delete this._pick[`vwt-${addr}`];
+      } else if (act === "vwt-unlink") {
+        if (!confirm("Raumtemperatur-Verknüpfung trennen? Das Thermostat regelt danach wieder nach seinem eigenen Fühler.")) return;
+        setBusy("Verknüpfung wird gelöst …");
+        await this._ws("esphome_max/set_vwt", { address: addr, entity_id: null });
+      } else if (act === "vwc-add" || act === "vwc-del" || act === "vwc-clear") {
         const dev = this._data.devices.find((d) => d.address === addr);
         let list = [...(dev?.vwc?.entity_ids || [])];
         if (act === "vwc-add") {
-          if (!el.value) return;
-          list.push(el.value);
+          const sel = this.shadowRoot.getElementById(`vwc-${addr}`);
+          if (!sel?.value) { this._error = "Bitte zuerst einen Fensterkontakt wählen."; this._render(); return; }
+          this._error = null;
+          list.push(sel.value);
+        } else if (act === "vwc-clear") {
+          if (!confirm("Alle Fensterkontakte trennen? Die Verknüpfung am Thermostat wird gelöst.")) return;
+          list = [];
         } else {
           list = list.filter((x) => x !== el.dataset.entity);
-          if (!list.length && !confirm("Letzten Fensterkontakt entfernen? Die Verknüpfung am Thermostat wird gelöst.")) return;
+          if (!list.length && !confirm("Letzten Fensterkontakt trennen? Die Verknüpfung am Thermostat wird gelöst.")) return;
         }
         setBusy(list.length ? "wird übernommen …" : "Verknüpfung wird gelöst …");
         await this._ws("esphome_max/set_vwc", { address: addr, entity_ids: list });
+        delete this._pick[`vwc-${addr}`];
       } else if (act === "cmd") {
         setBusy("gesendet …");
         await this._ws("esphome_max/command", { address: addr, command: el.dataset.cmd });
@@ -282,6 +327,14 @@ class EsphomeMaxPanel extends HTMLElement {
 
   _css() {
     return `
+      .section { display:flex; gap:12px; padding:8px 0; border-top:1px solid var(--divider-color); align-items:flex-start; }
+      .section .label { width:140px; flex-shrink:0; color: var(--secondary-text-color); padding-top:4px; }
+      .section .body { flex:1; display:flex; flex-direction:column; gap:6px; }
+      .linkbox { flex:1; }
+      .linkrow { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+      .pick { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+      .section .body > button.danger { align-self:flex-start; }
+      @media (max-width: 600px) { .section { flex-direction:column; gap:4px; } .section .label { width:auto; } }
       .chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; flex:1; }
       .chip { display:inline-flex; align-items:center; gap:4px; padding:2px 4px 2px 10px; border-radius:14px; background: var(--secondary-background-color); font-size:13px; }
       .chip.open { background: rgba(255,152,0,.25); }

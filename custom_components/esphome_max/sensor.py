@@ -19,6 +19,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaxConfigEntry, async_ad
             out.append(MaxDeviceTemperature(hub, dev))
         if dev.is_radiator:
             out.append(MaxValve(hub, dev))
+            out.append(MaxLinks(hub, dev))
         return out
 
     entry.async_on_unload(setup_platform(hass, entry.runtime_data, async_add_entities, factory))
@@ -65,3 +66,21 @@ class MaxRssi(MaxEntity, SensorEntity):
     @property
     def native_value(self):
         return self.dev.rssi
+
+
+class MaxLinks(MaxEntity, SensorEntity):
+    """Womit das Thermostat verknüpft ist – im Klartext (Raumtemperatur-Sensor, Fensterkontakte)."""
+
+    _attr_translation_key = "links"
+    _attr_icon = "mdi:link-variant"
+
+    def __init__(self, hub, dev) -> None:
+        super().__init__(hub, dev, "links")
+
+    @property
+    def native_value(self):
+        return self.hub.link_text(self.dev)
+
+    @property
+    def extra_state_attributes(self):
+        return self.hub.link_summary(self.dev)
