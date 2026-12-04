@@ -47,11 +47,23 @@ function minutes(hhmm) {
 function hhmm(min) {
   return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 }
-// 17 °C und kälter blau, 21 °C und wärmer orange, dazwischen gemischt (wie eq3_max)
+// Farbe einer Temperatur: über den Farbton verlaufend (kalt blau → 18 °C türkis → 19 °C bernstein → 21 °C orange
+// → warm rot), damit Zwischenwerte kräftig bleiben statt grau zu werden
+const TEMP_HUES = [[15, 215], [17, 202], [18, 170], [19, 42], [21, 22], [24, 4]];
 function tempColor(t) {
-  const f = Math.max(0, Math.min(1, (Number(t) - 17) / 4));
-  const mix = (a, b) => Math.round(a + (b - a) * f);
-  return `rgb(${mix(100, 232)}, ${mix(168, 116)}, ${mix(216, 59)})`;
+  const v = Math.max(TEMP_HUES[0][0], Math.min(TEMP_HUES[TEMP_HUES.length - 1][0], Number(t)));
+  let hue = TEMP_HUES[0][1];
+  for (let i = 1; i < TEMP_HUES.length; i++) {
+    const [t0, h0] = TEMP_HUES[i - 1];
+    const [t1, h1] = TEMP_HUES[i];
+    if (v <= t1) { hue = h0 + (h1 - h0) * ((v - t0) / (t1 - t0)); break; }
+  }
+  return `hsl(${Math.round(hue)}, 66%, 54%)`;
+}
+// Beschriftung im Balken: ganze Grade ab 1,25 h, halbe (z. B. 22,5) ab 2,5 h
+function barLabel(temp, len) {
+  const half = temp % 1 !== 0;
+  return len >= (half ? 150 : 75) ? fmtNum(temp, half ? 1 : 0) : "";
 }
 function profileDay(points) {
   let from = "00:00";
@@ -81,7 +93,6 @@ class EsphomeMaxPanel extends HTMLElement {
     this._tab = {};    // offener Tab je Gerät
     this._week = {};   // offener Tages-Editor je Gerät
     this._msg = {};    // Hinweis je Gerät
-    this._bodyH = {};  // Höhe der Übersicht je Gerät (alle Tabs gleich hoch)
   }
 
   set hass(hass) {
@@ -181,8 +192,11 @@ class EsphomeMaxPanel extends HTMLElement {
         <button class="tab ${t.id === tab ? "on" : ""}" data-act="tab" data-tab="${t.id}" data-addr="${dev.address}">
           <ha-icon icon="${t.icon}"></ha-icon><span>${t.title}</span></button>`).join("")}
       </div>` : "";
-    const body = tab === "links" ? this._linksTab(dev) : tab === "week" ? this._weekTab(dev) : this._overviewTab(dev);
-    return `<ha-card><div class="card">${head}${tabBar}<div class="body" data-addr="${dev.address}" data-tab="${tab}">${body}</div></div></ha-card>`;
+    // Alle Tabs liegen übereinander im selben Feld; nur der offene ist sichtbar. So ist die Karte immer so hoch
+    // wie der größte Tab (in der Regel die Übersicht) und springt beim Umschalten nicht.
+    const render = { overview: () => this._overviewTab(dev), links: () => this._linksTab(dev), week: () => this._weekTab(dev) };
+    const bodies = tabs.map((t) => `<div class="body${t.id === tab ? "" : " off"}" ${t.id === tab ? "" : 'aria-hidden="true" inert'}>${render[t.id]()}</div>`).join("");
+    return `<ha-card><div class="card">${head}${tabBar}<div class="stack">${bodies}</div></div></ha-card>`;
   }
 
   _row(label, value, small = "") {
@@ -275,7 +289,7 @@ class EsphomeMaxPanel extends HTMLElement {
       const segs = profileDay(known ? pts : factory(day));
       const inner = segs.map((s) => {
         const len = minutes(s.to) - minutes(s.from);
-        return `<span style="flex:${len};background:${tempColor(s.temperature)}" title="${s.from}–${s.to}: ${fmtNum(s.temperature, 1, " °C")}">${len >= 150 ? fmtNum(s.temperature, s.temperature % 1 ? 1 : 0) : ""}</span>`;
+        return `<span style="flex:${len};background:${tempColor(s.temperature)}" title="${s.from}–${s.to}: ${fmtNum(s.temperature, 1, " °C")}">${barLabel(s.temperature, len)}</span>`;
       }).join("");
       const cls = `bar${known ? "" : " assumed"}${w && w.day === day ? " sel" : ""}${writing.includes(day) ? " writing" : ""}`;
       return `<span class="dl">${DAY_SHORT[day]}</span>
@@ -341,7 +355,7 @@ class EsphomeMaxPanel extends HTMLElement {
       <div class="dlg-b">
       <div class="dayprev">${profileDay(segs.map((x, k) => ({ temperature: x.temperature, until: k === segs.length - 1 ? "24:00" : x.to }))).map((x) => {
         const len = Math.max(0, minutes(x.to) - minutes(x.from));
-        return `<span style="flex:${len};background:${tempColor(x.temperature)}">${len >= 150 ? fmtNum(x.temperature, x.temperature % 1 ? 1 : 0) : ""}</span>`;
+        return `<span style="flex:${len};background:${tempColor(x.temperature)}">${barLabel(x.temperature, len)}</span>`;
       }).join("")}</div>
       <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
       ${rows}
@@ -442,14 +456,6 @@ class EsphomeMaxPanel extends HTMLElement {
     if (page) page.scrollTop = scroll;
     const nb = root.querySelector(".dlg-b");
     if (nb) nb.scrollTop = dlgScroll;
-    // Alle Tabs gleich hoch, damit die Karte beim Umschalten nicht springt
-    // (größte bisher gesehene Höhe je Gerät; der offene Tages-Editor zählt nicht, der ist ein Dialog)
-    root.querySelectorAll(".body[data-addr]").forEach((b) => {
-      const a = b.dataset.addr;
-      const h = b.offsetHeight;
-      if (!this._bodyH[a] || h > this._bodyH[a]) this._bodyH[a] = h;
-      b.style.minHeight = `${this._bodyH[a]}px`;
-    });
 
     const menu = root.querySelector("ha-menu-button");
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
@@ -623,6 +629,10 @@ class EsphomeMaxPanel extends HTMLElement {
       .tab ha-icon { --mdc-icon-size:18px; }
       .tab.on { color: var(--mx-accent); border-color: var(--mx-accent); font-weight:500; }
       .body { padding: 12px 18px 16px; box-sizing:border-box; }
+      .stack { display:grid; grid-template-columns: minmax(0, 1fr); }
+      .stack > .body { min-width:0; }
+      .stack > .body { grid-area: 1 / 1; }
+      .stack > .body.off { visibility:hidden; pointer-events:none; }
 
       /* Zeilen */
       .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-bottom:1px solid color-mix(in srgb, var(--mx-div) 55%, transparent); }
@@ -677,7 +687,7 @@ class EsphomeMaxPanel extends HTMLElement {
       .bar span { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; font-weight:500; overflow:hidden; }
       .bar.assumed { opacity:.35; }
       .bar.assumed.sel { opacity:.6; }
-      .legend { display:inline-block; width:18px; height:10px; border-radius:3px; background: linear-gradient(90deg, rgb(100,168,216), rgb(232,116,59)); opacity:.35; vertical-align:middle; margin-right:4px; }
+      .legend { display:inline-block; width:18px; height:10px; border-radius:3px; background: linear-gradient(90deg, hsl(202,66%,54%), hsl(170,66%,54%), hsl(42,66%,54%), hsl(22,66%,54%)); opacity:.35; vertical-align:middle; margin-right:4px; }
       .axis { display:flex; justify-content:space-between; font-size:10.5px; color: var(--mx-muted); grid-column:2; }
       .edit { margin-top:16px; border:1px solid var(--mx-div); border-radius:14px; padding:12px 14px; }
       .edit h4 { margin:0 0 8px; flex-wrap:wrap; }
