@@ -481,7 +481,8 @@ class MaxHub:
             old["entity_ids"] = sources
             self._setup_virtual(dev)
             await self.async_save()
-            await self._async_vwc_send(dev, force=True)
+            # Nur senden, wenn sich der Gesamtzustand dadurch ändert (spart Sendezeit)
+            await self._async_vwc_send(dev)
             self._signal(address)
             return
         if old:

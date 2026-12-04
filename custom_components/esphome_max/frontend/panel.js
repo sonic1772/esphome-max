@@ -141,49 +141,52 @@ class EsphomeMaxPanel extends HTMLElement {
         ? `<span class="ok">✔ verknüpft</span>`
         : `<span class="warn">⏳ wartet auf Bestätigung vom Thermostat</span>`;
 
+      const row = (title, detail, btn) => `
+        <div class="linkrow">
+          <div class="linkinfo"><div>${title}</div><div class="muted small">${detail}</div></div>
+          ${btn}
+        </div>`;
+      const num = (v) => (isNaN(Number(v)) ? esc(v) : fmtNum(v, 1, " °C"));
+
       // Raumtemperatur (virtuelles Wandthermostat)
       let vwtHtml;
       if (vwt) {
         const t = this._hass.states[vwt.entity_id];
-        const val = t ? ` · ${esc(t.state)} °C` : "";
-        vwtHtml = `
-          <div class="linkbox">
-            <div><b>${esc(nameOf(vwt.entity_id))}</b>${val}</div>
-            <div class="muted small">${status(vwt)} · virtuelles Wandthermostat ${esc(vwt.address)} · ${esc(vwt.entity_id)}</div>
-          </div>
-          <button class="danger" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`;
+        vwtHtml = `<div class="small">${status(vwt)} · virtuelles Wandthermostat ${esc(vwt.address)}</div>` +
+          row(`<b>${esc(nameOf(vwt.entity_id))}</b>${t ? ` · ${num(t.state)}` : ""}`, esc(vwt.entity_id),
+            `<button class="danger small-btn" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`);
       } else {
         vwtHtml = `
-          <span class="muted">nicht verknüpft – Thermostat regelt nach eigenem Fühler</span>
+          <div class="muted small">nicht verknüpft – das Thermostat regelt nach seinem eigenen Fühler</div>
           <div class="pick">
             <select id="vwt-${dev.address}" data-pick="vwt-${dev.address}">${this._sensorOptions(this._pick[`vwt-${dev.address}`], "temperature", [], "Sensor wählen …")}</select>
-            <button data-act="vwt-link" data-addr="${dev.address}">Verknüpfen</button>
+            <button class="small-btn" data-act="vwt-link" data-addr="${dev.address}">Verknüpfen</button>
           </div>`;
       }
 
       // Fensterkontakte (ein virtueller Kontakt für alle Fenster)
       let vwcHtml = "";
       if (vwc) {
-        vwcHtml += `<div class="muted small">${status(vwc)} · virtueller Fensterkontakt ${esc(vwc.address)}${contacts.length > 1 ? " · offen, sobald eines der Fenster offen ist" : ""}</div>`;
+        vwcHtml += `<div class="small">${status(vwc)} · virtueller Fensterkontakt ${esc(vwc.address)}${contacts.length > 1 ? " · offen, sobald ein Fenster offen ist" : ""}</div>`;
         vwcHtml += contacts.map((eid) => {
           const st = this._hass.states[eid];
           const open = st?.state === "on";
-          const stTxt = open ? "offen" : st?.state === "off" ? "zu" : esc(st?.state || "?");
-          return `<div class="linkrow"><span><b>${esc(nameOf(eid))}</b> · <span class="${open ? "warn" : ""}">${stTxt}</span> <span class="muted small">${esc(eid)}</span></span>
-            <button data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">Trennen</button></div>`;
+          const stTxt = open ? `<span class="warn">offen</span>` : st?.state === "off" ? "zu" : esc(st?.state || "?");
+          return row(`<b>${esc(nameOf(eid))}</b> · ${stTxt}`, esc(eid),
+            `<button class="danger small-btn" data-act="vwc-del" data-addr="${dev.address}" data-entity="${esc(eid)}">Trennen</button>`);
         }).join("");
       } else {
-        vwcHtml += `<span class="muted">nicht verknüpft</span>`;
+        vwcHtml += `<div class="muted small">nicht verknüpft</div>`;
       }
       vwcHtml += `
         <div class="pick">
           <select id="vwc-${dev.address}" data-pick="vwc-${dev.address}">${this._sensorOptions(this._pick[`vwc-${dev.address}`], "contact", contacts, contacts.length ? "weiteres Fenster wählen …" : "Kontakt wählen …")}</select>
-          <button data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
-          ${contacts.length > 1 ? `<button class="danger" data-act="vwc-clear" data-addr="${dev.address}">Alle trennen</button>` : ""}
-        </div>`;
+          <button class="small-btn" data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
+        </div>
+        ${contacts.length > 1 ? `<div class="right"><button class="danger small-btn" data-act="vwc-clear" data-addr="${dev.address}">Alle Fenster trennen</button></div>` : ""}`;
 
       virt = `
-        <div class="section"><div class="label">Raumtemperatur von</div><div class="body">${vwtHtml}</div></div>
+        <div class="section"><div class="label">Raumtemperatur</div><div class="body">${vwtHtml}</div></div>
         <div class="section"><div class="label">Fensterkontakte</div><div class="body">${vwcHtml}</div></div>`;
     }
 
@@ -327,14 +330,16 @@ class EsphomeMaxPanel extends HTMLElement {
 
   _css() {
     return `
-      .section { display:flex; gap:12px; padding:8px 0; border-top:1px solid var(--divider-color); align-items:flex-start; }
-      .section .label { width:140px; flex-shrink:0; color: var(--secondary-text-color); padding-top:4px; }
-      .section .body { flex:1; display:flex; flex-direction:column; gap:6px; }
-      .linkbox { flex:1; }
-      .linkrow { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-      .pick { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-      .section .body > button.danger { align-self:flex-start; }
-      @media (max-width: 600px) { .section { flex-direction:column; gap:4px; } .section .label { width:auto; } }
+      .section { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--divider-color); align-items:flex-start; }
+      .section .label { width:130px; flex-shrink:0; color: var(--secondary-text-color); padding-top:2px; }
+      .section .body { flex:1; min-width:0; display:flex; flex-direction:column; gap:8px; }
+      .linkrow { display:flex; align-items:center; gap:10px; padding:6px 10px; border-radius:8px; background: var(--secondary-background-color); }
+      .linkinfo { flex:1; min-width:0; overflow-wrap:anywhere; }
+      .pick { display:flex; gap:8px; align-items:center; }
+      .pick select { flex:1; min-width:0; }
+      .right { display:flex; justify-content:flex-end; }
+      button.small-btn { padding:4px 12px; flex-shrink:0; }
+      @media (max-width: 600px) { .section { flex-direction:column; gap:6px; } .section .label { width:auto; } }
       .chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; flex:1; }
       .chip { display:inline-flex; align-items:center; gap:4px; padding:2px 4px 2px 10px; border-radius:14px; background: var(--secondary-background-color); font-size:13px; }
       .chip.open { background: rgba(255,152,0,.25); }
