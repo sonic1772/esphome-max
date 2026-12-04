@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -117,6 +118,9 @@ class MaxHub:
         self._vwt_unsubs: dict[int, list[CALLBACK_TYPE]] = {}
         self._vwt_last: dict[int, tuple[float, float]] = {}
         self._tx_waiters: dict[str, Callable[[str], None]] = {}
+        # Letzte Telegramme für die Seite in der Seitenleiste
+        self.log: deque[dict] = deque(maxlen=60)
+        self.pairing_until: float = 0.0
 
     # ------------------------------------------------------------------ Start / Stopp
 
@@ -264,6 +268,16 @@ class MaxHub:
             rssi = float(event.data.get("rssi", "nan"))
         except (KeyError, ValueError):
             return
+        self.log.appendleft(
+            {
+                "time": time.time(),
+                "src": fmt(src),
+                "dst": fmt(dst),
+                "type": msg_type,
+                "payload": payload.hex().upper(),
+                "rssi": rssi,
+            }
+        )
         dev = self.devices.get(src)
         if dev is None:
             return
@@ -320,7 +334,30 @@ class MaxHub:
             reg.async_update_device(entry.id, via_device_id=self.bridge_device_id)
 
     async def async_pair(self, seconds: int = 60) -> None:
+        self.pairing_until = time.time() + seconds
         await self.async_call("max_pair", {"seconds": seconds})
+
+    def device_registry_id(self, dev: MaxDevice) -> str | None:
+        entry = dr.async_get(self.hass).async_get_device(identifiers={(DOMAIN, fmt(dev.address))})
+        return entry.id if entry else None
+
+    def used_addresses(self) -> set[int]:
+        used = set(self.devices)
+        if self.bridge_address:
+            used.add(self.bridge_address)
+        for d in self.devices.values():
+            for v in (d.vwt, d.vwc):
+                if v:
+                    used.add(v["address"])
+        return used
+
+    def allocate_address(self, base: int) -> int:
+        """Nächste freie virtuelle Adresse ab base (z. B. 0x4D4201 für Wandthermostate)."""
+        used = self.used_addresses()
+        a = base
+        while a in used:
+            a += 1
+        return a
 
     async def async_forget(self, address: int) -> None:
         dev = self.devices.pop(address, None)

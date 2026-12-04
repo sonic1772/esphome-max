@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import voluptuous as vol
+
+from homeassistant.components import frontend, panel_custom
+from homeassistant.components.http import StaticPathConfig
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -10,8 +15,12 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
+from . import websocket
 from .const import DOMAIN
 from .hub import MaxHub
+
+PANEL_URL = "esphome-max"
+STATIC_URL = "/esphome_max_static"
 
 PLATFORMS = [Platform.CLIMATE, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.BUTTON, Platform.SWITCH]
 
@@ -34,13 +43,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaxConfigEntry) -> bool:
     entry.runtime_data = hub
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass)
+    websocket.async_register(hass)
+    await _async_register_panel(hass, entry)
     return True
+
+
+async def _async_register_panel(hass: HomeAssistant, entry: MaxConfigEntry) -> None:
+    """Eigene Seite „MAX! Heizung“ in der Seitenleiste (nur für Administratoren)."""
+    if not hass.data.get(f"{DOMAIN}_static"):
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), False)]
+        )
+        hass.data[f"{DOMAIN}_static"] = True
+    if PANEL_URL in hass.data.get(frontend.DATA_PANELS, {}):
+        return
+    manifest_version = "0.2.0"
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL,
+        webcomponent_name="esphome-max-panel",
+        sidebar_title="MAX! Heizung",
+        sidebar_icon="mdi:radiator",
+        module_url=f"{STATIC_URL}/panel.js?v={manifest_version}",
+        require_admin=True,
+        config={"entry_id": entry.entry_id},
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: MaxConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
         await entry.runtime_data.async_unload()
+        if not [e for e in hass.config_entries.async_loaded_entries(DOMAIN) if e.entry_id != entry.entry_id]:
+            frontend.async_remove_panel(hass, PANEL_URL)
     return ok
 
 

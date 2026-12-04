@@ -160,7 +160,9 @@ Mit `api_bridge: true` unter `max_rf:` stellt der ESP Aktionen (`max_send`, `max
 
 Installation: In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) hinzufügen, installieren, HA neu starten, Integration „eQ-3 MAX! (ESPHome)“ hinzufügen und die Funkbrücke auswählen.
 
-Stand: erste Version, ungetestet am echten System. Eine eigene Seite in der Seitenleiste folgt.
+**Seite „MAX! Heizung“ in der Seitenleiste** (nur für Administratoren): Funkbrücke mit Sendezeit und Anlernen-Taste, alle Geräte nach Bereichen mit Zustand, Name und Bereich direkt änderbar, Raumtemperatur-Sensor (virtuelles Wandthermostat) und Fensterkontakt per Auswahl verknüpfen – die virtuelle Adresse wird automatisch vergeben –, Tasten für Status/Einstellungen, letzte Telegramme.
+
+Stand: ungetestet am echten System (in einer HA-Testumgebung mit simulierter Funkbrücke durchgespielt).
 
 ## Quellen
 
