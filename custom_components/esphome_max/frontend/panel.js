@@ -261,30 +261,40 @@ class EsphomeMaxPanel extends HTMLElement {
     const w = this._week[dev.address];
     const profile = dev.week_profile || {};
     const writing = dev.week_writing || [];
+    const factory = (day) => (["Samstag", "Sonntag"].includes(day) ? FACTORY_WEEKEND : FACTORY_WEEKDAY);
+    const anyKnown = WEEKDAYS.some((d) => profile[d]?.length);
     const bars = WEEKDAYS.map((day) => {
       const pts = profile[day];
       const known = Array.isArray(pts) && pts.length > 0;
-      const segs = known ? profileDay(pts) : [];
-      const inner = known
-        ? segs.map((s) => {
-          const len = minutes(s.to) - minutes(s.from);
-          return `<span style="flex:${len};background:${tempColor(s.temperature)}" title="${s.from}–${s.to}: ${fmtNum(s.temperature, 1, " °C")}">${len >= 150 ? fmtNum(s.temperature, s.temperature % 1 ? 1 : 0) : ""}</span>`;
-        }).join("")
-        : `<span class="unknown">unbekannt</span>`;
-      const wr = writing.includes(day) ? ` writing` : "";
+      // Unbekannte Tage: blass das Werksprogramm (läuft nach dem Zurücksetzen, ist aber nicht bestätigt)
+      const segs = profileDay(known ? pts : factory(day));
+      const inner = segs.map((s) => {
+        const len = minutes(s.to) - minutes(s.from);
+        return `<span style="flex:${len};background:${tempColor(s.temperature)}" title="${s.from}–${s.to}: ${fmtNum(s.temperature, 1, " °C")}">${len >= 150 ? fmtNum(s.temperature, s.temperature % 1 ? 1 : 0) : ""}</span>`;
+      }).join("");
+      const cls = `bar${known ? "" : " assumed"}${w && w.day === day ? " sel" : ""}${writing.includes(day) ? " writing" : ""}`;
       return `<span class="dl">${DAY_SHORT[day]}</span>
-        <button class="bar${w && w.day === day ? " sel" : ""}${wr}" data-act="week-edit" data-addr="${dev.address}" data-day="${day}" title="${day} bearbeiten">${inner}</button>`;
+        <button class="${cls}" data-act="week-edit" data-addr="${dev.address}" data-day="${day}" title="${day}${known ? "" : " (nicht bestätigt)"} – antippen zum Bearbeiten">${inner}</button>`;
     }).join("");
     let html = `<div class="week">${bars}<div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>`;
+    if (!WEEKDAYS.every((d) => profile[d]?.length)) {
+      html += `<div class="hint"><span class="legend"></span> blass = noch nicht ans Thermostat geschrieben (angezeigt wird das Werksprogramm, das nach dem Zurücksetzen läuft)</div>`;
+    }
     if (w) html += this._weekEditor(dev, w);
     else html += `<div class="hint center">Tag antippen zum Bearbeiten</div>`;
+    if (!w && dev.eq3_climate) {
+      const eq3 = this._hass.states[dev.eq3_climate]?.attributes.wochenprogramm || {};
+      const days = WEEKDAYS.filter((d) => eq3[d]?.length);
+      const same = days.length && days.every((d) => JSON.stringify((eq3[d] || []).map((p) => [Number(p.temperature), p.until || "24:00"])) === JSON.stringify((profile[d] || []).map((p) => [Number(p.temperature), p.until])));
+      if (days.length && !same) {
+        html += `<div class="note"><span class="grow">Das Programm aus eq3_max (${days.length} Tage) für dieses Gerät ist noch vorhanden.</span>
+          <button class="btn sm p" data-act="week-eq3" data-addr="${dev.address}" ${writing.length ? "disabled" : ""}>Übernehmen</button></div>`;
+      }
+    }
     if (writing.length) html += `<div class="note warn"><ha-icon icon="mdi:timer-sand"></ha-icon> wird geschrieben: ${writing.map((d) => DAY_SHORT[d]).join(", ")}</div>`;
     if (dev.week_error && !writing.length) html += `<div class="note bad">Letztes Schreiben abgebrochen – ${esc(dev.week_error)}</div>`;
     const m = this._msg[dev.address];
     if (m) html += `<div class="note ${m.bad ? "bad" : m.ok ? "ok" : ""}">${esc(m.text)}</div>`;
-    if (!w && dev.eq3_climate && !Object.keys(profile).length) {
-      html += `<div class="note">Das Programm aus eq3_max ist noch vorhanden. Tag antippen und „Kopieren von …“ wählen, um es zu übernehmen.</div>`;
-    }
     html += `<div class="note">Das Thermostat meldet sein Programm nicht – gezeigt wird, was es zuletzt quittiert hat. Jeder Tag ist ein Funktelegramm (ca. 1 s Sendezeit).</div>`;
     return html;
   }
@@ -473,6 +483,18 @@ class EsphomeMaxPanel extends HTMLElement {
     try {
       if (act === "pair") {
         await this._ws("esphome_max/pair", { seconds: 60 });
+      } else if (act === "week-eq3") {
+        const eq3 = this._hass.states[dev.eq3_climate]?.attributes.wochenprogramm || {};
+        const days = WEEKDAYS.filter((d) => eq3[d]?.length);
+        if (!confirm(`Wochenprogramm aus eq3_max auf ${days.length} Tage schreiben? Das sind ${days.length} Funktelegramme (ca. ${days.length} s Sendezeit).`)) return;
+        const groups = {};
+        for (const d of days) {
+          const pts = eq3[d].map((p, k, a) => (k === a.length - 1 ? { temperature: Number(p.temperature) } : { temperature: Number(p.temperature), until: p.until }));
+          (groups[JSON.stringify(pts)] ||= []).push(d);
+        }
+        setBusy("wird geschrieben …");
+        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: addr, days: ds, points: JSON.parse(pts) });
+        this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage werden kräftig, sobald sie quittiert sind." };
       } else if (act === "week-write") {
         const segs = w.segments;
         const points = segs.map((s, k) => (k === segs.length - 1 ? { temperature: s.temperature } : { temperature: s.temperature, until: s.to }));
@@ -595,6 +617,7 @@ class EsphomeMaxPanel extends HTMLElement {
       .foot { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:14px; }
       .foot a { text-decoration:none; }
       .grow { flex:1; }
+      .note .btn { flex:none; }
       .note { margin-top:10px; padding:8px 12px; border-radius:10px; font-size:13px; background: color-mix(in srgb, var(--mx-accent) 10%, transparent); display:flex; gap:6px; align-items:center; }
       .note ha-icon { --mdc-icon-size:16px; }
       .note.bad { background: color-mix(in srgb, var(--error-color) 12%, transparent); color: var(--error-color); }
@@ -620,7 +643,9 @@ class EsphomeMaxPanel extends HTMLElement {
       .bar.sel { outline-color: var(--mx-accent); }
       .bar.writing { opacity:.55; }
       .bar span { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; font-weight:500; overflow:hidden; }
-      .bar .unknown { flex:1; color: var(--mx-muted); }
+      .bar.assumed { opacity:.35; }
+      .bar.assumed.sel { opacity:.6; }
+      .legend { display:inline-block; width:18px; height:10px; border-radius:3px; background: linear-gradient(90deg, rgb(100,168,216), rgb(232,116,59)); opacity:.35; vertical-align:middle; margin-right:4px; }
       .axis { display:flex; justify-content:space-between; font-size:10.5px; color: var(--mx-muted); grid-column:2; }
       .edit { margin-top:16px; border:1px solid var(--mx-div); border-radius:14px; padding:12px 14px; }
       .edit h4 { margin:0 0 8px; flex-wrap:wrap; }
