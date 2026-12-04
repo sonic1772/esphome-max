@@ -138,12 +138,12 @@ class EsphomeMaxPanel extends HTMLElement {
       const contacts = vwc?.entity_ids || [];
       const nameOf = (eid) => this._hass.states[eid]?.attributes.friendly_name || eid;
       const status = (v) => v.linked
-        ? `<span class="ok">✔ verknüpft</span>`
-        : `<span class="warn">⏳ wartet auf Bestätigung vom Thermostat</span>`;
+        ? `<span class="ok">\u2714\uFE0E verknüpft</span>`
+        : `<span class="warn">wartet auf Bestätigung vom Thermostat …</span>`;
 
       const row = (title, detail, btn) => `
         <div class="linkrow">
-          <div class="linkinfo"><div>${title}</div><div class="muted small">${detail}</div></div>
+          <div class="linkinfo"><div>${title}</div><div class="muted small eid" title="${detail}">${detail}</div></div>
           ${btn}
         </div>`;
       const num = (v) => (isNaN(Number(v)) ? esc(v) : fmtNum(v, 1, " °C"));
@@ -238,7 +238,7 @@ class EsphomeMaxPanel extends HTMLElement {
 
     const log = d.log.map((m) => {
       const t = new Date(m.time * 1000).toLocaleTimeString("de-DE");
-      return `<tr><td>${t}</td><td>${m.src} → ${m.dst}</td><td>${esc(TYPE_NAMES[m.type] || m.type)}</td><td class="mono">${esc(m.payload)}</td><td>${fmtNum(m.rssi, 0)}</td></tr>`;
+      return `<tr><td>${t}</td><td>${m.src} → ${m.dst}</td><td>${esc(TYPE_NAMES[m.type] || m.type)}</td><td class="mono col-data">${esc(m.payload)}</td><td>${fmtNum(m.rssi, 0)}</td></tr>`;
     }).join("");
 
     root.innerHTML = `
@@ -256,7 +256,7 @@ class EsphomeMaxPanel extends HTMLElement {
         ${d.devices.length === 0 ? `<ha-card><div class="card">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></ha-card>` : ""}
         ${groupNames.map((g) => `<h2>${esc(g)}</h2><div class="grid">${groups[g].map((dev) => this._deviceCard(dev)).join("")}</div>`).join("")}
         <h2>Letzte Telegramme</h2>
-        <ha-card><div class="card"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th>Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></ha-card>
+        <ha-card><div class="card"><div class="tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></ha-card>
       </div>`;
 
     const menu = root.querySelector("ha-menu-button");
@@ -336,10 +336,24 @@ class EsphomeMaxPanel extends HTMLElement {
       .linkrow { display:flex; align-items:center; gap:10px; padding:6px 10px; border-radius:8px; background: var(--secondary-background-color); }
       .linkinfo { flex:1; min-width:0; overflow-wrap:anywhere; }
       .pick { display:flex; gap:8px; align-items:center; }
-      .pick select { flex:1; min-width:0; }
+      .pick select { flex:1; min-width:0; width:100%; }
+      .linkinfo .eid { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:0; }
+      .linkinfo b { font-weight:600; }
+      .tablewrap { overflow-x:auto; }
+      td, th { white-space:nowrap; }
       .right { display:flex; justify-content:flex-end; }
       button.small-btn { padding:4px 12px; flex-shrink:0; }
-      @media (max-width: 600px) { .section { flex-direction:column; gap:6px; } .section .label { width:auto; } }
+      @media (max-width: 600px) {
+        .section { flex-direction:column; gap:6px; align-items:stretch; }
+        .section .label { width:auto; font-weight:500; color: var(--primary-text-color); }
+        .page { padding: 8px; }
+        .card { padding: 12px; }
+        h2 { margin: 16px 4px 8px; }
+        .linkrow { padding:6px 8px; gap:8px; }
+        table { font-size: 0.8em; }
+        th, td { padding: 4px 6px; }
+        .col-data { display:none; }
+      }
       .chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; flex:1; }
       .chip { display:inline-flex; align-items:center; gap:4px; padding:2px 4px 2px 10px; border-radius:14px; background: var(--secondary-background-color); font-size:13px; }
       .chip.open { background: rgba(255,152,0,.25); }
@@ -350,7 +364,7 @@ class EsphomeMaxPanel extends HTMLElement {
       .main-title { margin-left: 8px; }
       .page { padding: 16px; max-width: 1400px; margin: 0 auto; }
       h2 { font-weight: 400; margin: 24px 4px 8px; }
-      .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
+      .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 12px; }
       ha-card { display:block; margin-bottom: 12px; }
       .card { padding: 16px; }
       .title { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:4px; }
