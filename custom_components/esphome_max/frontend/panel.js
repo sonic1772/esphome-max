@@ -81,6 +81,7 @@ class EsphomeMaxPanel extends HTMLElement {
     this._tab = {};    // offener Tab je Gerät
     this._week = {};   // offener Tages-Editor je Gerät
     this._msg = {};    // Hinweis je Gerät
+    this._bodyH = {};  // Höhe der Übersicht je Gerät (alle Tabs gleich hoch)
   }
 
   set hass(hass) {
@@ -92,8 +93,12 @@ class EsphomeMaxPanel extends HTMLElement {
   set narrow(v) { this._narrow = v; }
   set panel(p) { this._panel = p; }
 
-  connectedCallback() { this._timer = setInterval(() => this._refresh(), 5000); }
-  disconnectedCallback() { clearInterval(this._timer); }
+  connectedCallback() {
+    this._timer = setInterval(() => this._refresh(), 5000);
+    this._onKey = (ev) => { if (ev.key === "Escape" && Object.keys(this._week).length) { this._week = {}; this._render(); } };
+    document.addEventListener("keydown", this._onKey);
+  }
+  disconnectedCallback() { clearInterval(this._timer); document.removeEventListener("keydown", this._onKey); }
 
   _entryId() { return this._panel?.config?.entry_id; }
   async _ws(type, extra = {}) { return this._hass.callWS({ type, entry_id: this._entryId(), ...extra }); }
@@ -177,7 +182,7 @@ class EsphomeMaxPanel extends HTMLElement {
           <ha-icon icon="${t.icon}"></ha-icon><span>${t.title}</span></button>`).join("")}
       </div>` : "";
     const body = tab === "links" ? this._linksTab(dev) : tab === "week" ? this._weekTab(dev) : this._overviewTab(dev);
-    return `<ha-card><div class="card">${head}${tabBar}<div class="body">${body}</div></div></ha-card>`;
+    return `<ha-card><div class="card">${head}${tabBar}<div class="body" data-addr="${dev.address}" data-tab="${tab}">${body}</div></div></ha-card>`;
   }
 
   _row(label, value, small = "") {
@@ -220,12 +225,12 @@ class EsphomeMaxPanel extends HTMLElement {
     const item = (title, detail, btn) => `
       <div class="item"><div class="info"><div>${title}</div><div class="eid" title="${detail}">${detail}</div></div>${btn}</div>`;
 
-    let html = `<h4><ha-icon icon="mdi:thermometer"></ha-icon>Raumtemperatur ${vwt ? status(vwt) : ""}</h4>`;
+    let html = `<div class="sect"><h4><ha-icon icon="mdi:thermometer"></ha-icon>Raumtemperatur ${vwt ? status(vwt) : ""}</h4>`;
     if (vwt) {
       const t = this._hass.states[vwt.entity_id];
       html += item(`<b>${esc(nameOf(vwt.entity_id))}</b> · ${fmtNum(t?.state, 1, " °C")}`, esc(vwt.entity_id),
         `<button class="btn danger sm" data-act="vwt-unlink" data-addr="${dev.address}">Trennen</button>`);
-      html += `<div class="hint">Wird als virtuelles Wandthermostat ${esc(vwt.address)} alle 5 min und bei Änderung ans Thermostat geschickt.</div>`;
+      html += `<div class="hint">Virtuelles Wandthermostat ${esc(vwt.address)} · alle 5 min und bei Änderung</div>`;
     } else {
       html += `<div class="hint">Nicht verknüpft – das Thermostat regelt nach seinem eigenen Fühler.</div>
         <div class="pick">
@@ -234,7 +239,7 @@ class EsphomeMaxPanel extends HTMLElement {
         </div>`;
     }
 
-    html += `<h4><ha-icon icon="mdi:window-open-variant"></ha-icon>Fensterkontakte ${vwc ? status(vwc) : ""}</h4>`;
+    html += `</div><div class="sect"><h4><ha-icon icon="mdi:window-open-variant"></ha-icon>Fensterkontakte ${vwc ? status(vwc) : ""}${contacts.length > 1 ? `<span class="grow"></span><button class="link danger" data-act="vwc-clear" data-addr="${dev.address}">Alle trennen</button>` : ""}</h4>`;
     html += contacts.map((eid) => {
       const st = this._hass.states[eid];
       const open = st?.state === "on";
@@ -248,9 +253,9 @@ class EsphomeMaxPanel extends HTMLElement {
         <button class="btn sm" data-act="vwc-add" data-addr="${dev.address}">${contacts.length ? "Hinzufügen" : "Verknüpfen"}</button>
       </div>`;
     html += `<div class="hint">${vwc
-      ? `Ein virtueller Fensterkontakt ${esc(vwc.address)} für alle Fenster: offen, sobald eines offen ist.`
-      : "Nicht verknüpft. Mehrere Fenster ergeben zusammen einen Kontakt (offen, sobald eines offen ist)."}</div>`;
-    if (contacts.length > 1) html += `<div class="foot"><span class="grow"></span><button class="btn danger sm" data-act="vwc-clear" data-addr="${dev.address}">Alle Fenster trennen</button></div>`;
+      ? `Virtueller Fensterkontakt ${esc(vwc.address)} · offen, sobald ein Fenster offen ist`
+      : "Mehrere Fenster ergeben zusammen einen Kontakt."}</div>`;
+    html += `</div>`;
     if (this._busy[dev.address]) html += `<div class="note">${esc(this._busy[dev.address])}</div>`;
     return html;
   }
@@ -278,10 +283,9 @@ class EsphomeMaxPanel extends HTMLElement {
     }).join("");
     let html = `<div class="week">${bars}<div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>`;
     if (!WEEKDAYS.every((d) => profile[d]?.length)) {
-      html += `<div class="hint"><span class="legend"></span> blass = noch nicht ans Thermostat geschrieben (angezeigt wird das Werksprogramm, das nach dem Zurücksetzen läuft)</div>`;
+      html += `<div class="hint"><span class="legend"></span> blass = noch nicht geschrieben (Werksprogramm angenommen) – das Thermostat meldet sein Programm nicht</div>`;
     }
-    if (w) html += this._weekEditor(dev, w);
-    else html += `<div class="hint center">Tag antippen zum Bearbeiten</div>`;
+    html += `<div class="hint center">Tag antippen zum Bearbeiten · jeder Tag ≈ 1 s Sendezeit</div>`;
     if (!w && dev.eq3_climate) {
       const eq3 = this._hass.states[dev.eq3_climate]?.attributes.wochenprogramm || {};
       const days = WEEKDAYS.filter((d) => eq3[d]?.length);
@@ -295,7 +299,6 @@ class EsphomeMaxPanel extends HTMLElement {
     if (dev.week_error && !writing.length) html += `<div class="note bad">Letztes Schreiben abgebrochen – ${esc(dev.week_error)}</div>`;
     const m = this._msg[dev.address];
     if (m) html += `<div class="note ${m.bad ? "bad" : m.ok ? "ok" : ""}">${esc(m.text)}</div>`;
-    html += `<div class="note">Das Thermostat meldet sein Programm nicht – gezeigt wird, was es zuletzt quittiert hat. Jeder Tag ist ein Funktelegramm (ca. 1 s Sendezeit).</div>`;
     return html;
   }
 
@@ -327,8 +330,20 @@ class EsphomeMaxPanel extends HTMLElement {
     const errs = profileErrors(segs);
     const sources = this._copySources(dev);
     const n = w.targets.size;
-    return `<div class="edit">
-      <h4><ha-icon icon="mdi:pencil"></ha-icon>${w.day} bearbeiten ${w.template ? `<span class="chip warn">Vorlage: Werksprogramm</span>` : ""}</h4>
+    return `<div class="backdrop" data-act="week-cancel" data-addr="${dev.address}"></div>
+    <div class="dlg" role="dialog" aria-modal="true">
+      <div class="grab"></div>
+      <div class="dlg-h">
+        <div class="ic"><ha-icon icon="mdi:calendar-clock"></ha-icon></div>
+        <div class="t"><div class="n">${w.day} bearbeiten</div><div class="k">${esc(dev.name)}${w.template ? ` · <span class="chip warn">Vorlage: Werksprogramm</span>` : ""}</div></div>
+        <button class="x" title="Schließen" data-act="week-cancel" data-addr="${dev.address}">×</button>
+      </div>
+      <div class="dlg-b">
+      <div class="dayprev">${profileDay(segs.map((x, k) => ({ temperature: x.temperature, until: k === segs.length - 1 ? "24:00" : x.to }))).map((x) => {
+        const len = Math.max(0, minutes(x.to) - minutes(x.from));
+        return `<span style="flex:${len};background:${tempColor(x.temperature)}">${len >= 150 ? fmtNum(x.temperature, x.temperature % 1 ? 1 : 0) : ""}</span>`;
+      }).join("")}</div>
+      <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
       ${rows}
       ${segs.length < 13 ? `<button class="link" data-act="seg-add" data-addr="${dev.address}">+ Zeitraum einfügen</button>` : ""}
       <div class="days"><span>Schreiben auf:</span>
@@ -336,7 +351,8 @@ class EsphomeMaxPanel extends HTMLElement {
         <button class="link" data-act="week-all" data-addr="${dev.address}">${n === 7 ? "keinen" : "alle"}</button>
       </div>
       ${errs.map((e) => `<div class="note bad">${e}</div>`).join("")}
-      <div class="foot">
+      </div>
+      <div class="dlg-f">
         ${sources.length ? `<select class="copy" data-act="week-copy" data-addr="${dev.address}"><option value="">Kopieren von …</option>${sources.map((s) => `<option value="${esc(s.key)}">${esc(s.name)}</option>`).join("")}</select>` : ""}
         <span class="grow"></span>
         <button class="btn" data-act="week-cancel" data-addr="${dev.address}">Verwerfen</button>
@@ -401,6 +417,8 @@ class EsphomeMaxPanel extends HTMLElement {
     // Scrollposition der Seite halten
     const scroller = this.shadowRoot.querySelector(".page");
     const scroll = scroller ? scroller.scrollTop : 0;
+    const dlgB = this.shadowRoot.querySelector(".dlg-b");
+    const dlgScroll = dlgB ? dlgB.scrollTop : 0;
     root.innerHTML = `
       <style>${this._css()}</style>
       <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div></div>
@@ -417,10 +435,21 @@ class EsphomeMaxPanel extends HTMLElement {
         ${d.devices.length === 0 ? `<ha-card><div class="card"><div class="body">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></div></ha-card>` : ""}
         ${groupNames.map((g) => `<h2>${esc(g)}</h2><div class="grid">${groups[g].map((dev) => this._deviceCard(dev)).join("")}</div>`).join("")}
         <h2>Letzte Telegramme</h2>
+        ${(() => { const a = Object.keys(this._week)[0]; const dv = a && d.devices.find((x) => x.address === a); return dv ? `<div class="dlg-wrap">${this._weekEditor(dv, this._week[a])}</div>` : ""; })()}
         <ha-card><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></ha-card>
       </div>`;
     const page = root.querySelector(".page");
     if (page) page.scrollTop = scroll;
+    const nb = root.querySelector(".dlg-b");
+    if (nb) nb.scrollTop = dlgScroll;
+    // Alle Tabs gleich hoch, damit die Karte beim Umschalten nicht springt
+    // (größte bisher gesehene Höhe je Gerät; der offene Tages-Editor zählt nicht, der ist ein Dialog)
+    root.querySelectorAll(".body[data-addr]").forEach((b) => {
+      const a = b.dataset.addr;
+      const h = b.offsetHeight;
+      if (!this._bodyH[a] || h > this._bodyH[a]) this._bodyH[a] = h;
+      b.style.minHeight = `${this._bodyH[a]}px`;
+    });
 
     const menu = root.querySelector("ha-menu-button");
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
@@ -446,6 +475,7 @@ class EsphomeMaxPanel extends HTMLElement {
       const pts = dev.week_profile?.[day];
       const known = pts?.length > 0;
       const tpl = ["Samstag", "Sonntag"].includes(day) ? FACTORY_WEEKEND : FACTORY_WEEKDAY;
+      this._week = {};
       this._week[addr] = { day, segments: profileDay(known ? pts : tpl), template: !known, targets: new Set([day]) };
       delete this._msg[addr];
       return local();
@@ -592,7 +622,7 @@ class EsphomeMaxPanel extends HTMLElement {
         white-space:nowrap; display:inline-flex; gap:6px; align-items:center; cursor:pointer; margin-bottom:-1px; }
       .tab ha-icon { --mdc-icon-size:18px; }
       .tab.on { color: var(--mx-accent); border-color: var(--mx-accent); font-weight:500; }
-      .body { padding: 12px 18px 16px; }
+      .body { padding: 12px 18px 16px; box-sizing:border-box; }
 
       /* Zeilen */
       .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-bottom:1px solid color-mix(in srgb, var(--mx-div) 55%, transparent); }
@@ -627,13 +657,15 @@ class EsphomeMaxPanel extends HTMLElement {
       .hint.center { text-align:center; margin-top:10px; }
 
       /* Verknüpfungen */
-      h4 { display:flex; align-items:center; gap:8px; margin:14px 0 8px; font-size:14px; font-weight:500; }
+      .sect { padding: 4px 0 10px; }
+      .sect + .sect { border-top:1px solid color-mix(in srgb, var(--mx-div) 55%, transparent); padding-top: 12px; }
+      h4 { display:flex; align-items:center; gap:8px; margin:8px 0 12px; font-size:14.5px; font-weight:500; }
       h4:first-child { margin-top:4px; }
       h4 ha-icon { --mdc-icon-size:18px; color: var(--mx-muted); }
-      .item { display:flex; align-items:center; gap:12px; padding:10px 12px; margin-bottom:8px; border-radius:12px; background: var(--secondary-background-color); }
+      .item { display:flex; align-items:center; gap:12px; padding:12px 14px; margin-bottom:10px; border-radius:12px; background: var(--secondary-background-color); line-height:1.4; }
       .item .info { flex:1; min-width:0; font-size:14px; }
       .item .eid { color: var(--mx-muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
-      .pick { display:flex; gap:8px; align-items:center; margin:4px 0; }
+      .pick { display:flex; gap:8px; align-items:center; margin:6px 0 8px; }
       .pick select { flex:1; min-width:0; }
 
       /* Wochenprogramm (wie eq3_max) */
@@ -659,12 +691,28 @@ class EsphomeMaxPanel extends HTMLElement {
       .st button:disabled { opacity:.35; cursor:default; }
       .st span { min-width:64px; text-align:center; font-weight:500; font-size:14px; }
       .del, .delph { border:0; background:none; color: var(--mx-muted); cursor:pointer; font-size:18px; width:28px; flex:none; }
+      .link.danger { color: var(--error-color); padding:0; }
+      select { box-sizing:border-box; max-width:100%; }
       .link { border:0; background:none; color: var(--mx-accent); cursor:pointer; font: inherit; font-size:13px; padding:6px 0; }
       .days { display:flex; gap:5px; flex-wrap:wrap; align-items:center; margin-top:10px; font-size:12.5px; color: var(--mx-muted); }
       .days > span { margin-right:4px; }
       .d { border:1px solid var(--mx-div); border-radius:999px; padding:4px 10px; font: inherit; font-size:12.5px; background:none; color: var(--primary-text-color); cursor:pointer; }
       .d.on { background: var(--mx-accent); border-color: var(--mx-accent); color: var(--text-primary-color, #fff); }
       select.copy { max-width: 220px; }
+
+      /* Dialog (Tag bearbeiten) */
+      .backdrop { position:fixed; inset:0; background: rgba(0,0,0,.5); z-index:10; }
+      .dlg { position:fixed; z-index:11; left:50%; top:50%; transform:translate(-50%,-50%); width:min(520px, 94vw); max-height:88vh;
+        display:flex; flex-direction:column; background: var(--mx-card); border-radius:22px; box-shadow: 0 10px 40px rgba(0,0,0,.5); color: var(--primary-text-color); }
+      .grab { width:40px; height:4px; border-radius:2px; background: var(--mx-div); margin:8px auto 0; display:none; }
+      .dlg-h { display:flex; align-items:center; gap:12px; padding:16px 18px 8px; }
+      .dlg-h .t { flex:1; min-width:0; }
+      .x { border:0; background:none; color: var(--mx-muted); font-size:26px; cursor:pointer; width:36px; height:36px; border-radius:50%; }
+      .dlg-b { padding: 4px 18px 8px; overflow-y:auto; flex:1; }
+      .dlg-f { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:12px 18px 16px; border-top:1px solid var(--mx-div); }
+      .dayprev { display:flex; height:26px; border-radius:6px; overflow:hidden; margin:6px 0 4px; }
+      .dayprev span { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; font-weight:500; overflow:hidden; }
+      .dlg-b .axis { margin-bottom:10px; }
 
       /* Funkbrücke */
       .airtime { display:flex; justify-content:space-between; font-size:14px; }
@@ -690,8 +738,12 @@ class EsphomeMaxPanel extends HTMLElement {
         .foot .btn { flex: 1 1 auto; }
         .foot .grow { display:none; }
         .col-data { display:none; }
-        select.copy { max-width:none; flex: 1 1 100%; }
+        select.copy { max-width:100%; width:100%; flex: 1 1 100%; }
         .st span { min-width:58px; }
+        .dlg { left:0; right:0; top:auto; bottom:0; transform:none; width:100%; max-height:92vh; border-radius:22px 22px 0 0; }
+        .grab { display:block; }
+        .dlg-f .btn { flex:1 1 auto; }
+        .dlg-f .grow { display:none; }
       }
     `;
   }
