@@ -169,3 +169,9 @@ Stand: ungetestet am echten System (in einer HA-Testumgebung mit simulierter Fun
 - culfw `rf_moritz.c` (Funkparameter)
 - FHEM `10_MAX.pm` / `14_CUL_MAX.pm` (Nachrichtenformat)
 - ma-schmitz/eq3_max (Protokoll, ACK-Timing)
+
+## Lizenz
+
+GNU General Public License v3.0 oder neuer (GPL-3.0-or-later) – siehe [LICENSE](LICENSE).
+
+Die Funkeinstellungen des CC1101 und das Protokollwissen stammen aus Projekten, die ebenfalls unter der GPL stehen (u. a. culfw `rf_moritz`, FHEM `10_MAX`/`14_CUL_MAX`). ESPHome selbst (C++-Teil) steht unter GPL-3.0.
