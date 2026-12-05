@@ -221,6 +221,27 @@ uint8_t MaxRF::read_reg_(uint8_t reg) {
   return v;
 }
 
+// Funkaktivität beobachten: alle 20 ms den Empfangspegel lesen. Liegt die Spitze einer Sekunde deutlich
+// über dem Rauschen, kommt am Chip etwas an – auch wenn kein Telegramm erkannt wird (Diagnose).
+void MaxRF::sample_rssi_(uint32_t now) {
+  if (now - this->rssi_sample_ms_ < 20)
+    return;
+  this->rssi_sample_ms_ = now;
+  float r = this->read_rssi_();
+  if (r > this->rssi_peak_)
+    this->rssi_peak_ = r;
+  if (r < this->rssi_floor_)
+    this->rssi_floor_ = r;
+  if (now - this->rssi_window_ms_ >= 1000) {
+    if (this->rssi_peak_ > -85.0f)
+      ESP_LOGD(TAG, "Funkaktivität: Spitze %.0f dBm", this->rssi_peak_);
+    if (this->rssi_peak_ > this->rssi_peak_summary_)
+      this->rssi_peak_summary_ = this->rssi_peak_;
+    this->rssi_peak_ = -200.0f;
+    this->rssi_window_ms_ = now;
+  }
+}
+
 float MaxRF::read_rssi_() {
   uint8_t raw = this->read_status_(0x34);  // RSSI
   return raw >= 128 ? (int(raw) - 256) / 2.0f - 74.0f : raw / 2.0f - 74.0f;
@@ -801,8 +822,10 @@ void MaxRF::loop() {
   uint32_t now = millis();
   if (this->radio_ok_) {
     if (this->tx_state_ == TxState::IDLE || this->tx_state_ == TxState::WAIT_ACK ||
-        this->tx_state_ == TxState::PAUSE)
+        this->tx_state_ == TxState::PAUSE) {
       this->check_rx_();
+      this->sample_rssi_(now);
+    }
     this->process_tx_();
   }
   if (this->pairing_active_ && int32_t(now - this->pairing_until_) >= 0) {
@@ -1120,11 +1143,15 @@ void MaxRF::log_summary_() {
            "%.1f s Sendezeit in der letzten Stunde",
            this->packets_ok_, this->packets_short_, this->rx_errors_, (unsigned) this->devices_.size(),
            this->airtime_used_ms_() / 1000.0f);
-  if (this->radio_ok_)
-    ESP_LOGI(TAG, "  Rauschpegel %.0f dBm (gut: unter -95 dBm)", this->read_rssi_());
+  if (this->radio_ok_) {
+    ESP_LOGI(TAG, "  Empfangspegel: Rauschen %.0f dBm, höchste Spitze %.0f dBm (seit letzter Übersicht)",
+             this->rssi_floor_, this->rssi_peak_summary_);
     ESP_LOGI(TAG, "  Funkchip-Status 0x%02X, GDO0 %s%s", this->read_status_(CC_MARCSTATE),
              this->gdo0_pin_->digital_read() ? "high" : "low",
              this->gdo_via_spi_ ? " (Pin meldet sich nicht – Empfang per SPI-Abfrage)" : "");
+  }
+  this->rssi_floor_ = 0.0f;
+  this->rssi_peak_summary_ = -200.0f;
 #ifdef USE_TEXT_SENSOR
   if (this->queue_dropped_ > 0)
     ESP_LOGW(TAG, "  %" PRIu32 " Telegramme nicht an HA übertragen (Puffer voll)", this->queue_dropped_);

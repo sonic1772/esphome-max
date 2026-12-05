@@ -183,6 +183,7 @@ class MaxRF : public Component,
   void write_burst_(uint8_t reg, const uint8_t *data, size_t len);
   uint8_t read_reg_(uint8_t reg);
   float read_rssi_();
+  void sample_rssi_(uint32_t now);
   uint8_t read_status_(uint8_t reg);
   void read_burst_(uint8_t reg, uint8_t *data, size_t len);
   void enter_rx_();
@@ -227,7 +228,12 @@ class MaxRF : public Component,
   uint32_t rx_check_ms_{0};
   bool gdo_via_spi_{false};
   uint8_t cfg_mismatch_{0};
-  uint8_t fscal1_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
+  uint8_t fscal1_{0};
+  uint32_t rssi_sample_ms_{0};
+  uint32_t rssi_window_ms_{0};
+  float rssi_peak_{-200.0f};
+  float rssi_floor_{0.0f};
+  float rssi_peak_summary_{-200.0f};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};
