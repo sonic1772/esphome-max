@@ -37,6 +37,7 @@ static const uint8_t CC_PARTNUM = 0x30;
 static const uint8_t CC_VERSION = 0x31;
 static const uint8_t CC_MARCSTATE = 0x35;
 static const uint8_t CC_RXBYTES = 0x3B;
+static const uint8_t CC_PKTSTATUS = 0x38;  // Bit 0 = Zustand von GDO0, Bit 2 = GDO2 (chipintern)
 
 static const uint8_t CC_SRES = 0x30;
 static const uint8_t CC_SCAL = 0x33;
@@ -57,7 +58,7 @@ static const uint8_t MARC_TXFIFO_UNDERFLOW = 0x16;
 // Registerwerte aus culfw (rf_moritz.c), 868,3 MHz, 2-FSK, 10 kBaud, Sync 0xC626.
 // Abweichung: GDO0 = 0x07 (Paket mit gültiger CRC empfangen), GDO2 ungenutzt.
 static const uint8_t MORITZ_CFG[][2] = {
-    {0x00, 0x2E},  // IOCFG2   GDO2 hochohmig
+    {0x00, 0x07},  // IOCFG2   GDO2 wie GDO0 – egal, welcher der beiden Pins am ESP hängt
     {0x02, 0x07},  // IOCFG0   GDO0: Paket mit CRC OK im FIFO
     {0x04, 0xC6},  // SYNC1
     {0x05, 0x26},  // SYNC0
@@ -281,11 +282,20 @@ void MaxRF::enter_rx_() {
 
 void MaxRF::check_rx_() {
   // Normalfall: nur den GDO0-Pin ansehen. Den Chip-Zustand nur alle 100 ms prüfen.
+  // Kommt das Signal nicht am ESP an (Leitung fehlt/falscher Pin), wird es per SPI aus PKTSTATUS gelesen.
   bool pkt = this->gdo0_pin_->digital_read();
+  if (!pkt && this->gdo_via_spi_)
+    pkt = this->read_status_(CC_PKTSTATUS) & 0x05;
   uint32_t now = millis();
   if (!pkt && now - this->rx_check_ms_ < 100)
     return;
   this->rx_check_ms_ = now;
+  if (!pkt && !this->gdo_via_spi_ && (this->read_status_(CC_PKTSTATUS) & 0x05) && !this->gdo0_pin_->digital_read()) {
+    // Chip meldet „Paket da“, am Pin kommt aber nichts an
+    this->gdo_via_spi_ = true;
+    ESP_LOGW(TAG, "GDO0 meldet sich nicht am GPIO – Verkabelung GDO0/GDO2 prüfen. Empfang läuft vorerst über SPI-Abfrage.");
+    pkt = true;
+  }
   uint8_t marc = this->read_status_(CC_MARCSTATE);
   if (marc == MARC_RXFIFO_OVERFLOW) {
     this->rx_errors_++;
@@ -1081,8 +1091,9 @@ void MaxRF::log_summary_() {
            this->packets_ok_, this->packets_short_, this->rx_errors_, (unsigned) this->devices_.size(),
            this->airtime_used_ms_() / 1000.0f);
   if (this->radio_ok_)
-    ESP_LOGI(TAG, "  Funkchip-Status 0x%02X, GDO0 %s", this->read_status_(CC_MARCSTATE),
-             this->gdo0_pin_->digital_read() ? "high" : "low");
+    ESP_LOGI(TAG, "  Funkchip-Status 0x%02X, GDO0 %s%s", this->read_status_(CC_MARCSTATE),
+             this->gdo0_pin_->digital_read() ? "high" : "low",
+             this->gdo_via_spi_ ? " (Pin meldet sich nicht – Empfang per SPI-Abfrage)" : "");
 #ifdef USE_TEXT_SENSOR
   if (this->queue_dropped_ > 0)
     ESP_LOGW(TAG, "  %" PRIu32 " Telegramme nicht an HA übertragen (Puffer voll)", this->queue_dropped_);

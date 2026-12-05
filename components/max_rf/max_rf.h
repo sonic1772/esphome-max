@@ -224,6 +224,7 @@ class MaxRF : public Component,
   uint32_t brake_blocked_log_ms_{0};
   uint32_t tx_hold_until_{0};
   uint32_t rx_check_ms_{0};
+  bool gdo_via_spi_{false};  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};
