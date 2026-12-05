@@ -53,9 +53,8 @@ class MaxClimate(MaxEntity, ClimateEntity):
         self._preset = PRESET_NONE
         self._last_on_temp = 20.0
 
-    @property
-    def available(self) -> bool:
-        return self.dev.state.mode is not None or self.dev.state.target is not None
+    # Immer verfügbar, solange das Gerät angelernt ist: Fehlende Werte zeigen sich als „unbekannt“,
+    # die Bedienung bleibt aber erreichbar (z. B. direkt nach einem Neustart).
 
     @property
     def current_temperature(self) -> float | None:
@@ -69,7 +68,10 @@ class MaxClimate(MaxEntity, ClimateEntity):
     def hvac_mode(self) -> HVACMode | None:
         s = self.dev.state
         if s.mode is None:
-            return None
+            # Modus noch nicht gemeldet (Wandthermostate senden ihn selten): aus der Solltemperatur schließen
+            if s.target is not None and s.target <= OFF_TEMP:
+                return HVACMode.OFF
+            return HVACMode.HEAT
         if s.mode == P.MODE_AUTO:
             return HVACMode.AUTO
         if s.target is not None and s.target <= OFF_TEMP:

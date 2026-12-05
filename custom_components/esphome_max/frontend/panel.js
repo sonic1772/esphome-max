@@ -2,7 +2,7 @@
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
 // Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
-const PANEL_VERSION = "0.5.8";  // muss zur Version in manifest.json passen
+const PANEL_VERSION = "0.5.9";  // muss zur Version in manifest.json passen
 
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",

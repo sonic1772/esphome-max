@@ -184,6 +184,22 @@ class MaxHub:
         for dev in self.devices.values():
             self._setup_virtual(dev)
 
+        # Thermostate ohne bekannten Zustand einmal abfragen (z. B. nach dem ersten Start), damit die
+        # Bedienung nicht erst beim nächsten eigenen Telegramm des Geräts erscheint. Gestaffelt, je ~1 s Sendezeit.
+        @callback
+        def _query(_now) -> None:
+            delay = 0
+            for dev in list(self.devices.values()):
+                if (dev.is_radiator or dev.is_wall) and dev.state.mode is None:
+                    self._unsubs.append(
+                        async_call_later(
+                            self.hass, delay, lambda _t, a=dev.address: self.hass.async_create_task(self.async_wakeup(a))
+                        )
+                    )
+                    delay += 5
+
+        self._unsubs.append(async_call_later(self.hass, 30, _query))
+
     async def async_unload(self) -> None:
         for unsub in self._unsubs:
             unsub()
