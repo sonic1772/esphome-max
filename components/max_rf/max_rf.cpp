@@ -238,9 +238,16 @@ void MaxRF::sample_rssi_(uint32_t now) {
   if (r < this->rssi_floor_)
     this->rssi_floor_ = r;
   if (now - this->rssi_window_ms_ >= 1000) {
-    if (this->rssi_peak_ > -85.0f)
-      ESP_LOGD(TAG, "Funkaktivität: Spitze %.0f dBm, Frequenzabweichung %+.1f kHz", this->rssi_peak_,
-               this->freqest_peak_ * 1.587f);
+    // Nur zur Fehlersuche: sobald Telegramme ankommen, auf VERBOSE (sonst flutet es das Log)
+    if (this->rssi_peak_ > -85.0f) {
+      if (!this->rx_seen_) {
+        ESP_LOGD(TAG, "Funkaktivität: Spitze %.0f dBm, Frequenzabweichung %+.1f kHz", this->rssi_peak_,
+                 this->freqest_peak_ * 1.587f);
+      } else {
+        ESP_LOGV(TAG, "Funkaktivität: Spitze %.0f dBm, Frequenzabweichung %+.1f kHz", this->rssi_peak_,
+                 this->freqest_peak_ * 1.587f);
+      }
+    }
     if (this->rssi_peak_ > this->rssi_peak_summary_)
       this->rssi_peak_summary_ = this->rssi_peak_;
     if (this->rssi_peak_ > -85.0f)
