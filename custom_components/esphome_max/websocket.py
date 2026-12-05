@@ -81,6 +81,14 @@ def _device_payload(hass: HomeAssistant, hub: MaxHub) -> list[dict[str, Any]]:
                 "week_writing": sorted(dev.week_writing, key=lambda d: P.WEEKDAYS.index(d)),
                 "week_error": dev.week_error,
                 "eq3_climate": _eq3_climate(hass, dev),
+                "partners": [
+                    {
+                        "address": k,
+                        "linked": bool(v.get("linked")),
+                        "error": v.get("error"),
+                    }
+                    for k, v in dev.partners.items()
+                ],
                 "is_radiator": dev.is_radiator,
                 "is_wall": dev.is_wall,
             }
@@ -93,7 +101,7 @@ def async_register(hass: HomeAssistant) -> None:
     if hass.data.get(f"{DOMAIN}_ws"):
         return
     hass.data[f"{DOMAIN}_ws"] = True
-    for handler in (ws_state, ws_pair, ws_set_vwt, ws_set_vwc, ws_forget, ws_command, ws_set_week):
+    for handler in (ws_state, ws_pair, ws_set_vwt, ws_set_vwc, ws_forget, ws_command, ws_set_week, ws_set_wall_link):
         websocket_api.async_register_command(hass, handler)
 
 
@@ -257,6 +265,30 @@ async def ws_set_week(hass: HomeAssistant, connection: websocket_api.ActiveConne
     try:
         await hub.async_set_week_profile(address, msg["days"], msg["points"])
     except (ValueError, KeyError, TypeError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "esphome_max/set_wall_link",
+        vol.Optional("entry_id"): str,
+        vol.Required("address"): str,
+        vol.Required("partner"): str,
+        vol.Required("link"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_wall_link(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    hub = _hub(hass, msg.get("entry_id"))
+    if hub is None:
+        connection.send_error(msg["id"], "not_found", "Funkbrücke unbekannt")
+        return
+    try:
+        await hub.async_link_wall(int(msg["address"], 16), int(msg["partner"], 16), msg["link"])
+    except ValueError as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
     connection.send_result(msg["id"], {})

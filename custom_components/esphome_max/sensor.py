@@ -17,9 +17,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaxConfigEntry, async_ad
         out = [MaxRssi(hub, dev)]
         if dev.is_radiator or dev.is_wall:
             out.append(MaxDeviceTemperature(hub, dev))
+            out.append(MaxLinks(hub, dev))
         if dev.is_radiator:
             out.append(MaxValve(hub, dev))
-            out.append(MaxLinks(hub, dev))
         return out
 
     entry.async_on_unload(setup_platform(hass, entry.runtime_data, async_add_entities, factory))

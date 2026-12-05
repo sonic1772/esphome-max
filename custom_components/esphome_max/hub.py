@@ -71,6 +71,8 @@ class MaxDevice:
     # Wochenprogramm, wie es das Gerät zuletzt quittiert hat: {"Montag": [{"temperature", "until"}], …}
     # (das Gerät meldet sein Programm nicht; unbekannte Tage fehlen)
     week_profile: dict = field(default_factory=dict)
+    # Echte Partner (Wandthermostat <-> Heizkörper): {"1A6AFD": {"linked": bool}}, auf beiden Seiten gespeichert
+    partners: dict = field(default_factory=dict)
     # Laufzeit
     week_writing: set = field(default_factory=set)
     week_error: str | None = None
@@ -100,6 +102,7 @@ class MaxDevice:
             "vwt": self.vwt,
             "vwc": self.vwc,
             "week_profile": self.week_profile,
+            "partners": self.partners,
             # letzter bekannter Zustand – damit nach einem Neustart die Bedienung sofort da ist
             "state": dataclasses.asdict(self.state),
             "rssi": self.rssi,
@@ -119,6 +122,7 @@ class MaxDevice:
             vwt=d.get("vwt"),
             vwc=_migrate_vwc(d.get("vwc")),
             week_profile=d.get("week_profile") or {},
+            partners=d.get("partners") or {},
             state=P.DeviceState(**{k: v for k, v in (d.get("state") or {}).items() if k in P.DeviceState.__dataclass_fields__}),
             rssi=d.get("rssi"),
             last_seen=d.get("last_seen"),
@@ -428,8 +432,64 @@ class MaxHub:
         if dev is not None:
             self._teardown_virtual(dev, remove=True)
             self._cancel_vwc_retry(address)
+            for other in self.devices.values():
+                if other.partners.pop(fmt(address), None) is not None:
+                    self._signal(other.address)
         await self.async_call("max_forget", {"address": fmt(address)})
         await self.async_save()
+
+    # ------------------------------------------------------------------ Wandthermostat <-> Heizkörper
+
+    async def async_link_wall(self, address: int, partner: int, link: bool = True) -> None:
+        """Echtes Wandthermostat mit einem Heizkörper verknüpfen (oder trennen).
+
+        Beide müssen an dieser Funkbrücke angelernt sein. Die Zentrale schickt jedem Gerät die Adresse des
+        anderen (AddLinkPartner/RemoveLinkPartner mit Gerätetyp); danach sprechen sie direkt miteinander.
+        """
+        a = self.devices.get(address)
+        b = self.devices.get(partner)
+        if a is None or b is None:
+            raise ValueError("Beide Geräte müssen an dieser Funkbrücke angelernt sein")
+        if not ((a.is_wall and b.is_radiator) or (a.is_radiator and b.is_wall)):
+            raise ValueError("Verknüpfen geht nur zwischen Wandthermostat und Heizkörperthermostat")
+        msg = P.ADD_LINK_PARTNER if link else P.REMOVE_LINK_PARTNER
+        ka, kb = fmt(a.address), fmt(b.address)
+        if link:
+            a.partners[kb] = {"linked": False}
+            b.partners[ka] = {"linked": False}
+        acked: set[int] = set()
+
+        def done(dev_addr: int, result: str) -> None:
+            if result != "acked":
+                _LOGGER.warning("%s an %s: %s", "Verknüpfen" if link else "Trennen", fmt(dev_addr), result)
+                if link:
+                    for d, k in ((a, kb), (b, ka)):
+                        if k in d.partners:
+                            d.partners[k]["error"] = f"keine Quittung von {fmt(dev_addr)}"
+                    self._signal(a.address)
+                    self._signal(b.address)
+                return
+            acked.add(dev_addr)
+            if len(acked) == 2 and link:
+                a.partners[kb] = {"linked": True}
+                b.partners[ka] = {"linked": True}
+                self.hass.async_create_task(self.async_save())
+                self._signal(a.address)
+                self._signal(b.address)
+
+        if not link:
+            # Lokal sofort entfernen; lehnt ein Gerät ab, merkt es sich den Partner evtl. weiter (Log-Warnung)
+            a.partners.pop(kb, None)
+            b.partners.pop(ka, None)
+        await self.async_send(
+            a.address, msg, P.link_partner(b.address, b.device_type), on_result=lambda r: done(a.address, r)
+        )
+        await self.async_send(
+            b.address, msg, P.link_partner(a.address, a.device_type), on_result=lambda r: done(b.address, r)
+        )
+        await self.async_save()
+        self._signal(a.address)
+        self._signal(b.address)
 
     # ------------------------------------------------------------------ Befehle
 
@@ -588,6 +648,13 @@ class MaxHub:
             return st.name
         return entity_id
 
+    def _device_name(self, dev: MaxDevice) -> str:
+        """Name wie in HA (vom Nutzer vergeben), sonst der Standardname."""
+        entry = dr.async_get(self.hass).async_get_device(identifiers={(DOMAIN, fmt(dev.address))})
+        if entry is not None:
+            return entry.name_by_user or entry.name or dev.display_name
+        return dev.display_name
+
     def link_summary(self, dev: MaxDevice) -> dict[str, Any]:
         """Klartext, womit das Thermostat verknüpft ist."""
         out: dict[str, Any] = {}
@@ -601,6 +668,13 @@ class MaxHub:
             out["fensterkontakte_entities"] = list(dev.vwc.get("entity_ids", []))
             out["fensterkontakte_status"] = "verknüpft" if dev.vwc.get("linked") else "wartet auf Bestätigung"
             out["virtueller_fensterkontakt"] = fmt(dev.vwc["address"])
+        if dev.partners:
+            key = "wandthermostate" if dev.is_radiator else "heizkoerper"
+            out[key] = [
+                {"adresse": k, "name": self._device_name(self.devices[int(k, 16)]) if int(k, 16) in self.devices else k,
+                 "verknuepft": bool(v.get("linked"))}
+                for k, v in dev.partners.items()
+            ]
         return out
 
     def link_text(self, dev: MaxDevice) -> str:
@@ -616,6 +690,11 @@ class MaxHub:
             if not dev.vwc.get("linked"):
                 p += " (wartet)"
             parts.append(p)
+        for addr, info in dev.partners.items():
+            other = self.devices.get(int(addr, 16))
+            label = "Wandthermostat" if dev.is_radiator else "Heizkörper"
+            name = self._device_name(other) if other else addr
+            parts.append(f"{label}: {name}" + ("" if info.get("linked") else " (wartet)"))
         text = " · ".join(parts) if parts else "keine"
         return text if len(text) <= 255 else text[:252] + "…"
 
@@ -645,6 +724,12 @@ class MaxHub:
                     return float(st.state)
                 except ValueError:
                     pass
+        if dev.is_radiator:
+            # Mit echtem Wandthermostat verknüpft: dessen Messwert ist die Raumtemperatur
+            for addr, info in dev.partners.items():
+                wt = self.devices.get(int(addr, 16))
+                if info.get("linked") and wt is not None and wt.is_wall and wt.state.measured is not None:
+                    return wt.state.measured
         return dev.state.measured
 
     def _setup_virtual(self, dev: MaxDevice) -> None:

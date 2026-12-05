@@ -2,7 +2,7 @@
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
 // Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
-const PANEL_VERSION = "0.5.9";  // muss zur Version in manifest.json passen
+const PANEL_VERSION = "0.6.0";  // muss zur Version in manifest.json passen
 
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",
@@ -217,7 +217,7 @@ class EsphomeMaxPanel extends HTMLElement {
 
   _deviceCard(dev) {
     const isThermo = dev.is_radiator || dev.is_wall;
-    const tabs = isThermo ? TABS.filter((t) => t.id !== "links" || dev.is_radiator) : [TABS[0]];
+    const tabs = isThermo ? TABS : [TABS[0]];
     const tab = tabs.find((t) => t.id === this._tab[dev.address]) ? this._tab[dev.address] : "overview";
     const icon = dev.is_radiator ? "mdi:radiator" : dev.is_wall ? "mdi:thermostat" : dev.device_type === 4 ? "mdi:window-open-variant" : "mdi:remote";
     const area = dev.area_id && this._hass.areas?.[dev.area_id] ? this._hass.areas[dev.area_id].name : null;
@@ -275,7 +275,46 @@ class EsphomeMaxPanel extends HTMLElement {
       </div>`;
   }
 
+  _partnerSection(dev) {
+    const isWall = dev.is_wall;
+    const partners = dev.partners || [];
+    const byAddr = Object.fromEntries(this._data.devices.map((d) => [d.address, d]));
+    const candidates = this._data.devices.filter((d) => (isWall ? d.is_radiator : d.is_wall) && !partners.some((p) => p.address === d.address));
+    if (!isWall && !partners.length && !candidates.length) return "";  // kein Wandthermostat angelernt – Karte kompakt halten
+    const title = isWall ? "Heizkörper" : "Wandthermostat";
+    const icon = isWall ? "mdi:radiator" : "mdi:thermostat";
+    const st = (p) => p.linked ? `<span class="chip ok">verknüpft</span>`
+      : p.error ? `<span class="chip bad">${esc(p.error)}</span>` : `<span class="chip warn">wartet auf Bestätigung</span>`;
+    let html = `<div class="sect"><h4><ha-icon icon="${icon}"></ha-icon>${title}</h4>`;
+    html += partners.map((p) => {
+      const o = byAddr[p.address];
+      const val = o ? (isWall ? `Ventil ${fmtNum(o.valve, 0, " %")}` : `Ist ${fmtNum(o.measured, 1, " °C")}`) : "";
+      return `<div class="item"><div class="info"><div><b>${esc(o?.name || p.address)}</b>${val ? ` · ${val}` : ""}</div>
+        <div class="eid">${st(p)} · ${esc(p.address)}</div></div>
+        <button class="btn danger sm" data-act="wall-unlink" data-addr="${dev.address}" data-partner="${esc(p.address)}">Trennen</button></div>`;
+    }).join("");
+    const key = `wall-${dev.address}`;
+    if (candidates.length) {
+      html += `<div class="pick">
+          <select id="${key}" data-pick="${key}"><option value="">${isWall ? "Heizkörper wählen …" : "Wandthermostat wählen …"}</option>
+            ${candidates.map((c) => `<option value="${c.address}" ${this._pick[key] === c.address ? "selected" : ""}>${esc(c.name)} (${c.address})</option>`).join("")}
+          </select>
+          <button class="btn sm" data-act="wall-link" data-addr="${dev.address}">Verknüpfen</button>
+        </div>`;
+    } else if (!partners.length) {
+      html += `<div class="hint">Kein ${isWall ? "Heizkörperthermostat" : "Wandthermostat"} an dieser Funkbrücke angelernt.</div>`;
+    }
+    html += `<div class="hint">${isWall
+      ? "Das Wandthermostat schickt Soll- und Ist-Temperatur direkt an die verknüpften Heizkörper."
+      : "Das Wandthermostat übernimmt Raumtemperatur und Bedienung. Beide Geräte müssen hier angelernt sein."}</div>`;
+    if (!isWall && partners.length && dev.vwt) html += `<div class="note warn">Achtung: Zusätzlich ist ein virtuelles Wandthermostat verknüpft – es sollte nur eins von beiden sein.</div>`;
+    return html + `</div>`;
+  }
+
   _linksTab(dev) {
+    if (dev.is_wall) {
+      return this._partnerSection(dev) + (this._busy[dev.address] ? `<div class="note">${esc(this._busy[dev.address])}</div>` : "");
+    }
     const vwt = dev.vwt;
     const vwc = dev.vwc;
     const contacts = vwc?.entity_ids || [];
@@ -314,7 +353,7 @@ class EsphomeMaxPanel extends HTMLElement {
     html += `<div class="hint">${vwc
       ? `Virtueller Fensterkontakt ${esc(vwc.address)} · offen, sobald ein Fenster offen ist`
       : "Mehrere Fenster ergeben zusammen einen Kontakt."}</div>`;
-    html += `</div>`;
+    html += `</div>` + this._partnerSection(dev);
     if (this._busy[dev.address]) html += `<div class="note">${esc(this._busy[dev.address])}</div>`;
     return html;
   }
@@ -608,6 +647,16 @@ class EsphomeMaxPanel extends HTMLElement {
         setBusy(list.length ? "wird übernommen …" : "Verknüpfung wird gelöst …");
         await this._ws("esphome_max/set_vwc", { address: addr, entity_ids: list });
         delete this._pick[`vwc-${addr}`];
+      } else if (act === "wall-link") {
+        const sel = this.shadowRoot.getElementById(`wall-${addr}`);
+        if (!sel?.value) { this._error = "Bitte zuerst ein Gerät wählen."; return this._render(); }
+        setBusy("wird verknüpft …");
+        await this._ws("esphome_max/set_wall_link", { address: addr, partner: sel.value, link: true });
+        delete this._pick[`wall-${addr}`];
+      } else if (act === "wall-unlink") {
+        if (!confirm("Verknüpfung zwischen Wandthermostat und Heizkörper trennen?")) return;
+        setBusy("Verknüpfung wird gelöst …");
+        await this._ws("esphome_max/set_wall_link", { address: addr, partner: el.dataset.partner, link: false });
       } else if (act === "cmd") {
         setBusy("gesendet …");
         await this._ws("esphome_max/command", { address: addr, command: el.dataset.cmd });
