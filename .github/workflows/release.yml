@@ -1,0 +1,31 @@
+# Legt automatisch ein GitHub-Release an, sobald sich die Version in manifest.json ändert.
+# Dann zeigt HACS/HA beim Update die Versionsnummer (z. B. v0.5.4) statt eines Commit-Kürzels.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [custom_components/esphome_max/manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version lesen
+        id: v
+        run: echo "version=$(jq -r .version custom_components/esphome_max/manifest.json)" >> "$GITHUB_OUTPUT"
+      - name: Release anlegen (falls noch nicht vorhanden)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG gibt es schon"
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
