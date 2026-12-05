@@ -73,6 +73,8 @@ static const uint8_t MORITZ_CFG[][2] = {
     {0x19, 0x16},  // FOCCFG
     {0x1B, 0x43},  // AGCCTRL2
     {0x21, 0x56},  // FREND1
+    {0x23, 0xE9},  // FSCAL3   wie culfw/SmartRF für 868 MHz
+    {0x24, 0x2A},  // FSCAL2   hoher VCO-Kern (für 868 MHz; Vorgabe 0x0A = niedriger Kern)
     {0x25, 0x00},  // FSCAL1
     {0x26, 0x11},  // FSCAL0
     {0x0D, 0x21},  // FREQ2    868,3 MHz
@@ -292,6 +294,10 @@ void MaxRF::configure_radio_() {
   uint32_t start = millis();
   while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 10) {
   }
+  // FSCAL1 = 0x3F nach der Kalibrierung heißt: Frequenzsynthesizer rastet nicht ein (TI-Errata)
+  this->fscal1_ = this->read_reg_(0x25);
+  if (this->fscal1_ == 0x3F)
+    ESP_LOGE(TAG, "Frequenzsynthesizer rastet auf 868,3 MHz nicht ein (FSCAL1=0x3F) – Funkchip/Modul ungeeignet");
 }
 
 void MaxRF::enter_rx_() {
@@ -831,11 +837,12 @@ void MaxRF::loop() {
 void MaxRF::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "eQ-3 MAX!\n"
-                "  CC1101-Version: 0x%02X, Register %s\n"
+                "  CC1101-Version: 0x%02X, Register %s, Synthesizer %s (FSCAL1=0x%02X)\n"
                 "  Zentralenadresse: %06" PRIX32 "\n"
                 "  Sendezeitbremse: %s\n"
                 "  Übersicht alle: %" PRIu32 " s",
-                this->chip_version_, this->cfg_mismatch_ ? "FEHLERHAFT" : "ok", this->address_, this->brake_enabled_ ? "an" : "AUS",
+                this->chip_version_, this->cfg_mismatch_ ? "FEHLERHAFT" : "ok",
+                this->fscal1_ == 0x3F ? "RASTET NICHT EIN" : "ok", this->fscal1_, this->address_, this->brake_enabled_ ? "an" : "AUS",
                 this->summary_interval_ms_ / 1000);
   ESP_LOGCONFIG(TAG, "  Angelernte Geräte: %u", this->paired_.count);
   for (uint8_t i = 0; i < this->paired_.count; i++) {

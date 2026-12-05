@@ -226,7 +226,8 @@ class MaxRF : public Component,
   uint32_t tx_hold_until_{0};
   uint32_t rx_check_ms_{0};
   bool gdo_via_spi_{false};
-  uint8_t cfg_mismatch_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
+  uint8_t cfg_mismatch_{0};
+  uint8_t fscal1_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};
