@@ -111,7 +111,7 @@ struct TxMessage {
 
 class MaxRF : public Component,
               public spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARITY_LOW, spi::CLOCK_PHASE_LEADING,
-                                    spi::DATA_RATE_4MHZ> {
+                                    spi::DATA_RATE_1MHZ> {
  public:
   void setup() override;
   void loop() override;
@@ -182,6 +182,7 @@ class MaxRF : public Component,
   void write_reg_(uint8_t reg, uint8_t value);
   void write_burst_(uint8_t reg, const uint8_t *data, size_t len);
   uint8_t read_reg_(uint8_t reg);
+  float read_rssi_();
   uint8_t read_status_(uint8_t reg);
   void read_burst_(uint8_t reg, uint8_t *data, size_t len);
   void enter_rx_();
@@ -224,7 +225,8 @@ class MaxRF : public Component,
   uint32_t brake_blocked_log_ms_{0};
   uint32_t tx_hold_until_{0};
   uint32_t rx_check_ms_{0};
-  bool gdo_via_spi_{false};  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
+  bool gdo_via_spi_{false};
+  uint8_t cfg_mismatch_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};

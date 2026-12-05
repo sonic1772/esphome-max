@@ -219,6 +219,11 @@ uint8_t MaxRF::read_reg_(uint8_t reg) {
   return v;
 }
 
+float MaxRF::read_rssi_() {
+  uint8_t raw = this->read_status_(0x34);  // RSSI
+  return raw >= 128 ? (int(raw) - 256) / 2.0f - 74.0f : raw / 2.0f - 74.0f;
+}
+
 uint8_t MaxRF::read_status_(uint8_t reg) {
   // Statusregister brauchen das Burst-Bit. Laut Errata zweimal gleich lesen.
   uint8_t a, b;
@@ -261,6 +266,24 @@ bool MaxRF::reset_radio_() {
 void MaxRF::configure_radio_() {
   for (const auto &rv : MORITZ_CFG)
     this->write_reg_(rv[0], rv[1]);
+  // Zurücklesen: Kommen Schreibzugriffe wegen schlechter Verbindung nicht richtig an, liegt die
+  // Frequenz daneben und es wird nichts empfangen – das soll im Log sichtbar sein.
+  this->cfg_mismatch_ = 0;
+  for (const auto &rv : MORITZ_CFG) {
+    uint8_t got = this->read_reg_(rv[0]);
+    if (got != rv[1]) {
+      this->write_reg_(rv[0], rv[1]);
+      got = this->read_reg_(rv[0]);
+      if (got != rv[1]) {
+        if (this->cfg_mismatch_ < 5)
+          ESP_LOGW(TAG, "Register 0x%02X: geschrieben 0x%02X, gelesen 0x%02X", rv[0], rv[1], got);
+        this->cfg_mismatch_++;
+      }
+    }
+  }
+  if (this->cfg_mismatch_)
+    ESP_LOGE(TAG, "%u Register des CC1101 lassen sich nicht richtig setzen – SPI-Verbindung (MOSI/SCK/CSN) prüfen",
+             this->cfg_mismatch_);
   this->write_reg_(CC_PATABLE, PA_TABLE_VALUE);
   // Frequenzsynthesizer einmal kalibrieren. MCSM0 = 0x28 kalibriert danach nur noch beim Wechsel
   // RX/TX -> IDLE; ohne diesen ersten Durchlauf liegt die Frequenz daneben und es kommt nichts an.
@@ -808,11 +831,11 @@ void MaxRF::loop() {
 void MaxRF::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "eQ-3 MAX!\n"
-                "  CC1101-Version: 0x%02X\n"
+                "  CC1101-Version: 0x%02X, Register %s\n"
                 "  Zentralenadresse: %06" PRIX32 "\n"
                 "  Sendezeitbremse: %s\n"
                 "  Übersicht alle: %" PRIu32 " s",
-                this->chip_version_, this->address_, this->brake_enabled_ ? "an" : "AUS",
+                this->chip_version_, this->cfg_mismatch_ ? "FEHLERHAFT" : "ok", this->address_, this->brake_enabled_ ? "an" : "AUS",
                 this->summary_interval_ms_ / 1000);
   ESP_LOGCONFIG(TAG, "  Angelernte Geräte: %u", this->paired_.count);
   for (uint8_t i = 0; i < this->paired_.count; i++) {
@@ -1091,6 +1114,7 @@ void MaxRF::log_summary_() {
            this->packets_ok_, this->packets_short_, this->rx_errors_, (unsigned) this->devices_.size(),
            this->airtime_used_ms_() / 1000.0f);
   if (this->radio_ok_)
+    ESP_LOGI(TAG, "  Rauschpegel %.0f dBm (gut: unter -95 dBm)", this->read_rssi_());
     ESP_LOGI(TAG, "  Funkchip-Status 0x%02X, GDO0 %s%s", this->read_status_(CC_MARCSTATE),
              this->gdo0_pin_->digital_read() ? "high" : "low",
              this->gdo_via_spi_ ? " (Pin meldet sich nicht – Empfang per SPI-Abfrage)" : "");
