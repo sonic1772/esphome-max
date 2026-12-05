@@ -64,55 +64,78 @@ Ein MAX!-Gerät kennt nur **eine** Zentrale. Was am ESP angelernt ist, gehört n
 
 ## Hardware
 
-- ESP32 (klassisch, z. B. ESP32-WROOM-32 / `esp32dev`)
-- CC1101-Modul für **868 MHz** – auf die Frequenz achten. Viele günstige Module sind für 433 MHz abgestimmt und empfangen auf 868 MHz deutlich schlechter.
-- Antenne für 868 MHz (Spirale oder besser Stab mit SMA)
-
-Verkabelung (wie bei esphome-elero):
-
-| CC1101 | ESP32 |
+| Teil | Hinweise |
 |---|---|
-| VCC | 3V3 (nicht 5 V!) |
-| GND | GND |
-| CSN | GPIO5 |
-| SCK | GPIO18 |
-| MOSI | GPIO23 |
-| MISO | GPIO19 |
-| GDO0 | GPIO26 |
-| GDO2 | frei |
+| **ESP32** | Klassischer ESP32 mit SPI (z. B. ESP32-WROOM-32 / `esp32dev`). Getestet mit einem Freenove ESP32-WROVER (`variant: esp32`). ESP32-S2/-S3/-C3 sollten mit angepassten Pins gehen, sind aber nicht getestet. |
+| **CC1101-Modul, 868 MHz** | Unbedingt die **868-MHz**-Ausführung nehmen. Viele günstige Module sind für 433 MHz abgestimmt (Bauteile am Antennenausgang) und empfangen auf 868 MHz deutlich schlechter. Das Modul läuft mit **3,3 V** – 5 V zerstört es. |
+| **Antenne** | Für 868 MHz: Stabantenne mit SMA ist deutlich besser als die mitgelieferte Spirale. Senkrecht ausrichten. |
+| **Stromversorgung** | USB-Netzteil am ESP genügt (CC1101 braucht beim Senden nur ca. 30 mA). |
+
+**Verkabelung** (dieselbe Belegung wie bei esphome-elero):
+
+| CC1101 | ESP32 | Bemerkung |
+|---|---|---|
+| VCC | 3V3 | nicht 5 V! |
+| GND | GND | |
+| CSN | GPIO5 | `cs_pin` |
+| SCK | GPIO18 | `spi: clk_pin` |
+| MOSI | GPIO23 | `spi: mosi_pin` |
+| MISO | GPIO19 | `spi: miso_pin` |
+| GDO0 | GPIO26 | `gdo0_pin` (meldet „Telegramm empfangen“) |
+| GDO2 | – | nicht anschließen |
+
+Andere Pins sind möglich; dann in `spi:` und `max_rf:` anpassen. Kabel kurz halten (unter 10 cm), sonst wird SPI unzuverlässig.
+
+**Aufstellort und Empfang:** Der ESP sollte möglichst zentral im Haus stehen. Im Sensor „Letztes Telegramm“ und auf der Seite „MAX! Heizung“ steht zu jedem Gerät die Empfangsstärke (RSSI): bis etwa −80 dBm ist alles gut, ab −90 dBm wird es knapp, unter −95 dBm gehen Telegramme verloren. Für große Häuser ist ein zweiter ESP mit eigener Zentralenadresse möglich (die Integration kann mehrere Funkbrücken).
+
+Ohne angeschlossenes oder falsch verkabeltes Modul meldet das Log „CC1101 antwortet nicht“.
 
 ## Einrichtung
 
-Siehe [`examples/max-sniffer.yaml`](examples/max-sniffer.yaml). Kernpunkte:
+### Empfohlen: Funkbrücke + Begleit-Integration
 
-```yaml
-external_components:
-  - source: github://sonic1772/esphome-max@main
-    components: [max_rf]
+1. **ESPHome:** [`examples/max-bridge.yaml`](examples/max-bridge.yaml) als Vorlage nehmen, Pins und Zugangsdaten anpassen, installieren. Der Kern:
 
-cc1101:            # offizielle ESPHome-Komponente, Funkwerte wie culfw (rf_moritz)
-  id: max_radio
-  cs_pin: GPIO5
-  gdo0_pin: GPIO26
-  frequency: 868.3MHz
-  modulation_type: 2-FSK
-  symbol_rate: 9992
-  fsk_deviation: 19kHz
-  filter_bandwidth: 101kHz
-  sync_mode: 30/32
-  sync1: 0xC6
-  sync0: 0x26
-  num_preamble: 2
-  packet_mode: true
-  packet_length: 0
-  crc_enable: true
-  whitening: true
+   ```yaml
+   external_components:
+     - source: github://sonic1772/esphome-max@main
+       components: [max_rf]
 
-max_rf:
-  cc1101_id: max_radio
-```
+   spi:
+     clk_pin: GPIO18
+     mosi_pin: GPIO23
+     miso_pin: GPIO19
 
-Benötigt ESPHome mit der offiziellen `cc1101`-Komponente (getestet beim Kompilieren mit 2026.11.2).
+   max_rf:
+     cs_pin: GPIO5
+     gdo0_pin: GPIO26
+     address: 0x4D4158     # eigene Zentralenadresse
+     api_bridge: true      # für die Begleit-Integration
+   ```
+
+2. **Home Assistant:** Das ESPHome-Gerät wie gewohnt hinzufügen.
+3. **HACS:** Dieses Repository als benutzerdefiniertes Repository (Typ *Integration*) hinzufügen, „eQ-3 MAX! (ESPHome)“ installieren, HA neu starten.
+4. **Integration hinzufügen:** Einstellungen → Geräte & Dienste → „eQ-3 MAX! (ESPHome)“ → Funkbrücke auswählen.
+5. **Geräte anlernen:** In der Seitenleiste „MAX! Heizung“ öffnen → „Anlernen (60 s)“ → am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen). Das Gerät erscheint ohne Neukompilieren.
+
+### Optionen von `max_rf:`
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `cs_pin` | – (Pflicht) | CSN des CC1101 |
+| `gdo0_pin` | – (Pflicht) | GDO0 des CC1101 |
+| `address` | `0x4D4158` | Eigene Zentralenadresse (hex, 6 Stellen). Muss sich von jeder anderen Zentrale unterscheiden. |
+| `api_bridge` | `false` | Aktionen und Ereignisse für die Begleit-Integration bereitstellen (braucht `api:`) |
+| `summary_interval` | `10min` | Geräteübersicht im Log, `0s` = aus |
+| `on_message` | – | Automation für jedes empfangene Telegramm (siehe unten) |
+
+Dazu die Plattformen `text_sensor` (`last_message`), `sensor` (`airtime`), `switch` (`airtime_brake`) und `button` (`pair`) – siehe Beispiel.
+
+### Ohne Integration (nur YAML)
+
+[`examples/max-sniffer.yaml`](examples/max-sniffer.yaml) zeigt die ältere Variante, bei der Thermostate, virtuelle Wandthermostate und Fensterkontakte fest als `climate:`-Einträge in der YAML stehen. Funktioniert weiterhin, braucht aber für jedes neue Gerät eine neue Kompilierung.
+
+Getestet beim Kompilieren mit ESPHome 2026.11.
 
 ## Was im Log steht
 
@@ -152,7 +175,7 @@ Für eigene Auswertungen gibt es `on_message`:
 
 ```yaml
 max_rf:
-  cc1101_id: max_radio
+  # … wie oben …
   on_message:
     - lambda: |-
         if (type == 0x30) {  // ShutterContactState
@@ -177,7 +200,7 @@ Installation: In HACS dieses Repository als benutzerdefiniertes Repository (Typ 
 
 **Seite „MAX! Heizung“ in der Seitenleiste** (nur für Administratoren): Funkbrücke mit Sendezeit und Anlernen-Taste, alle Geräte nach Bereichen mit Zustand, Name und Bereich direkt änderbar, Raumtemperatur-Sensor (virtuelles Wandthermostat) und Fensterkontakte per Auswahl verknüpfen – die virtuelle Adresse wird automatisch vergeben –, Tasten für Status/Einstellungen, letzte Telegramme.
 
-Stand: ungetestet am echten System (in einer HA-Testumgebung mit simulierter Funkbrücke durchgespielt).
+Stand: im Einsatz am echten System (Heizkörperthermostat mit virtuellem Wandthermostat, virtuellen Fensterkontakten und Wochenprogramm).
 
 ## Quellen
 

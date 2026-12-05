@@ -1,0 +1,90 @@
+# eQ-3 MAX! Funkbrücke für die Begleit-Integration „eQ-3 MAX! (ESPHome)“
+# Empfohlene Konfiguration: Der ESP kümmert sich nur um Funk, Quittungen und Sendezeit.
+# Thermostate, Verknüpfungen und Wochenprogramm verwaltet die Integration in Home Assistant –
+# für neue Geräte muss hier nichts geändert oder neu kompiliert werden.
+#
+# Getestet mit: Freenove ESP32-WROVER (klassischer ESP32) + CC1101-Modul 868 MHz
+#
+# Verkabelung CC1101 → ESP32:
+#   VCC  → 3V3 (NICHT 5 V!)
+#   GND  → GND
+#   CSN  → GPIO5
+#   SCK  → GPIO18
+#   MOSI → GPIO23
+#   MISO → GPIO19
+#   GDO0 → GPIO26
+#   GDO2 → nicht anschließen
+
+esphome:
+  name: max-funkbruecke
+  friendly_name: MAX! Funkbrücke
+
+esp32:
+  variant: esp32          # klassischer ESP32 (alternativ: board: esp32dev)
+
+logger:
+  level: INFO             # DEBUG zeigt zusätzlich die Nutzdaten jedes Telegramms als Hex
+
+api:
+  encryption:
+    key: !secret max_funk_api_key
+
+ota:
+  - platform: esphome
+    password: !secret max_funk_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: MAX Funkbruecke Fallback
+
+captive_portal:
+
+# Uhrzeit für die Thermostate (wird beim Anlernen und auf Wunsch übertragen)
+time:
+  - platform: homeassistant
+
+external_components:
+  - source: github://sonic1772/esphome-max@main
+    components: [max_rf]
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+  miso_pin: GPIO19
+
+# Eigener CC1101-Treiber mit den MAX!-Funkwerten (kein cc1101:-Block nötig)
+max_rf:
+  cs_pin: GPIO5
+  gdo0_pin: GPIO26
+  address: 0x4D4158       # eigene Zentralenadresse – darf mit keiner anderen Zentrale (Cube, FHEM, eq3_max) übereinstimmen
+  api_bridge: true        # Schnittstelle für die Begleit-Integration
+  summary_interval: 10min # Übersicht der gehörten Geräte im Log (0s = aus)
+
+# Jedes empfangene und gesendete Telegramm als Zustand – der Verlauf in HA ist das Mithör-Protokoll
+text_sensor:
+  - platform: max_rf
+    last_message:
+      name: "Letztes Telegramm"
+
+sensor:
+  - platform: max_rf
+    airtime:
+      name: "Sendezeit letzte Stunde"
+  - platform: wifi_signal
+    name: "WLAN Signal"
+    update_interval: 60s
+
+# Sendezeitbremse (1 % = 36 s pro Stunde). Schaltet sich nie von selbst um; beim ersten Start an.
+switch:
+  - platform: max_rf
+    airtime_brake:
+      name: "Sendezeitbremse"
+
+button:
+  - platform: restart
+    name: "Neustart"
+  - platform: max_rf
+    pair:
+      name: "Anlernen starten"   # öffnet ein 60-s-Anlernfenster

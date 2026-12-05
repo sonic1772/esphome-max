@@ -1,4 +1,6 @@
-# eQ-3 MAX! über ESP32 + CC1101 (868 MHz)
+# eQ-3 MAX! über ESP32 + CC1101 (868 MHz) – Variante OHNE Begleit-Integration
+# Thermostate werden hier fest in der YAML eingetragen (nach jedem neuen Gerät neu kompilieren).
+# Empfohlen ist stattdessen examples/max-bridge.yaml zusammen mit der Integration.
 # Verkabelung:
 #   VCC→3V3 (nicht 5V), GND→GND, CSN→GPIO5, SCK→GPIO18, MOSI→GPIO23, MISO→GPIO19, GDO0→GPIO26
 
@@ -63,6 +65,10 @@ sensor:
   - platform: max_rf
     airtime:
       name: "Sendezeit letzte Stunde"
+  # Raumtemperatur aus HA (z. B. Zigbee-Fühler) für das virtuelle Wandthermostat
+  - platform: homeassistant
+    id: kueche_luft
+    entity_id: sensor.kueche_temperatur
 
 switch:
   - platform: max_rf
@@ -74,17 +80,12 @@ button:
     pair:
       name: "Anlernen starten"
 
-# Raumtemperatur aus HA (z. B. Zigbee-Fühler) für das virtuelle Wandthermostat
-  - platform: homeassistant
-    id: kueche_luft
-    entity_id: sensor.kuche_sensor_luft_temperature
-
 # Pro angelerntem Heizkörperthermostat ein Eintrag (Adresse aus dem Log beim Anlernen)
 climate:
   - platform: max_rf
     device_id: hk_kueche
     name: None              # Thermostat heißt wie das Gerät
-    address: 0x08FD79
+    address: 0x1A2B3C       # Adresse aus dem Log beim Anlernen
     # optionale Entitäten – landen automatisch beim selben Gerät
     temperature:
       name: "Temperatur"
