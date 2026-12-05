@@ -196,7 +196,7 @@ class EsphomeMaxPanel extends HTMLElement {
     // wie der größte Tab (in der Regel die Übersicht) und springt beim Umschalten nicht.
     const render = { overview: () => this._overviewTab(dev), links: () => this._linksTab(dev), week: () => this._weekTab(dev) };
     const bodies = tabs.map((t) => `<div class="body${t.id === tab ? "" : " off"}" ${t.id === tab ? "" : 'aria-hidden="true" inert'}>${render[t.id]()}</div>`).join("");
-    return `<ha-card><div class="card">${head}${tabBar}<div class="stack">${bodies}</div></div></ha-card>`;
+    return `<div class="hcard"><div class="card">${head}${tabBar}<div class="stack">${bodies}</div></div></div>`;
   }
 
   _row(label, value, small = "") {
@@ -405,7 +405,7 @@ class EsphomeMaxPanel extends HTMLElement {
   _render() {
     const root = this.shadowRoot;
     if (this._error && !this._data) {
-      root.innerHTML = `<style>${this._css()}</style><div class="page"><ha-card><div class="card">Fehler: ${esc(this._error)}</div></ha-card></div>`;
+      root.innerHTML = `<style>${this._css()}</style><div class="page"><div class="hcard"><div class="card">Fehler: ${esc(this._error)}</div></div></div>`;
       return;
     }
     if (!this._data) {
@@ -437,7 +437,7 @@ class EsphomeMaxPanel extends HTMLElement {
       <style>${this._css()}</style>
       <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div></div>
       <div class="page">
-        <ha-card><div class="card bridge">
+        <div class="hcard"><div class="card bridge">
           <div class="dh">
             <div class="ic"><ha-icon icon="mdi:radio-tower"></ha-icon></div>
             <div class="t"><div class="n">Funkbrücke</div><div class="k">${esc(d.prefix)} · Zentrale ${esc(d.bridge_address || "–")}</div></div>
@@ -445,15 +445,18 @@ class EsphomeMaxPanel extends HTMLElement {
           </div>
           <div class="body" id="airtime">${this._airtimeHtml()}</div>
           ${this._error ? `<div class="body"><div class="note bad">${esc(this._error)}</div></div>` : ""}
-        </div></ha-card>
-        ${d.devices.length === 0 ? `<ha-card><div class="card"><div class="body">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></div></ha-card>` : ""}
+        </div></div>
+        ${d.devices.length === 0 ? `<div class="hcard"><div class="card"><div class="body">Noch keine Geräte. „Anlernen“ drücken und am Thermostat Boost länger als 3 s halten (vorher ggf. auf Werkseinstellung zurücksetzen).</div></div></div>` : ""}
         ${groupNames.map((g) => `<h2>${esc(g)}</h2><div class="grid">${groups[g].map((dev) => this._deviceCard(dev)).join("")}</div>`).join("")}
         <h2>Letzte Telegramme</h2>
         ${(() => { const a = Object.keys(this._week)[0]; const dv = a && d.devices.find((x) => x.address === a); return dv ? `<div class="dlg-wrap">${this._weekEditor(dv, this._week[a])}</div>` : ""; })()}
-        <ha-card><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></ha-card>
+        <div class="hcard"><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></div>
       </div>`;
     const page = root.querySelector(".page");
-    if (page) page.scrollTop = scroll;
+    if (page) {
+      page.scrollTop = scroll;
+      requestAnimationFrame(() => { if (page.scrollTop !== scroll) page.scrollTop = scroll; });
+    }
     const nb = root.querySelector(".dlg-b");
     if (nb) nb.scrollTop = dlgScroll;
 
@@ -599,8 +602,14 @@ class EsphomeMaxPanel extends HTMLElement {
       .page > * { max-width: 1400px; margin-left:auto; margin-right:auto; }
       h2 { font-weight: 400; font-size: 20px; margin: 24px 4px 10px; }
       .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr)); gap: 16px; align-items:start; }
-      ha-card { display:block; margin-bottom: 16px; overflow:hidden; }
-      .grid ha-card { margin-bottom: 0; }
+      /* Eigene Karten statt <ha-card>: ha-card zeichnet sich verzögert, dadurch ging beim
+         Neuzeichnen alle 5 s die Scrollposition verloren */
+      .hcard { display:block; margin-bottom: 16px; overflow:hidden; color: var(--primary-text-color);
+        background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+        border-radius: var(--ha-card-border-radius, 12px);
+        border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #333));
+        box-shadow: var(--ha-card-box-shadow, none); }
+      .grid .hcard { margin-bottom: 0; }
       .card { padding: 0; }
       .muted { color: var(--mx-muted); }
       .small { font-size: 12.5px; }
