@@ -5,6 +5,7 @@
 #include "esphome/core/preferences.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
@@ -267,7 +268,24 @@ void MaxRF::auto_tune_(int8_t freqest) {
   int8_t med = std::max(lo, std::min(int8_t(a + b + c - lo - hi), hi));
   if (med > -4 && med < 4)
     return;
-  int nv = std::max(-120, std::min(120, int(this->freq_offset_) + med));
+  // Sicherheitsnetz: wird die Abweichung nach einer Korrektur nicht kleiner, war die Richtung falsch –
+  // dann die letzte Korrektur zurücknehmen und künftig andersherum korrigieren.
+  // (Messwerte um ±15 liegen am Rand des Messbereichs und sagen nur die Richtung, nicht die Größe.)
+  if (this->tune_last_ != 0 && std::abs(int(med)) > std::abs(int(this->tune_last_)) &&
+      (med > 0) == (this->tune_last_ > 0)) {
+    this->tune_sign_ = -this->tune_sign_;
+    this->freq_offset_ = int8_t(int(this->freq_offset_) - this->tune_step_);
+    ESP_LOGW(TAG, "Frequenzkorrektur: Abweichung wurde größer – Richtung umgekehrt");
+  } else if (std::abs(int(this->freq_offset_)) > 60) {
+    // Mehr als ~95 kHz ist für einen Quarz unrealistisch: von vorn, andersherum
+    this->tune_sign_ = -this->tune_sign_;
+    this->freq_offset_ = 0;
+    ESP_LOGW(TAG, "Frequenzkorrektur: keine Telegramme trotz großer Korrektur – neuer Versuch in der Gegenrichtung");
+  }
+  int step = this->tune_sign_ * med;
+  int nv = std::max(-120, std::min(120, int(this->freq_offset_) + step));
+  this->tune_step_ = nv - this->freq_offset_;
+  this->tune_last_ = med;
   if (nv == this->freq_offset_)
     return;
   this->freq_offset_ = int8_t(nv);

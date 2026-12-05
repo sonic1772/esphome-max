@@ -240,6 +240,9 @@ class MaxRF : public Component,
   bool rx_seen_{false};        // mindestens ein gültiges Telegramm empfangen
   int8_t tune_samples_[3]{0, 0, 0};
   uint8_t tune_count_{0};
+  int8_t tune_last_{0};   // gemessene Abweichung vor der letzten Korrektur
+  int tune_step_{0};
+  int tune_sign_{1};
   ESPPreferenceObject foff_pref_;  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
