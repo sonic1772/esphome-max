@@ -184,6 +184,7 @@ class MaxRF : public Component,
   uint8_t read_reg_(uint8_t reg);
   float read_rssi_();
   void sample_rssi_(uint32_t now);
+  void auto_tune_(int8_t freqest);
   uint8_t read_status_(uint8_t reg);
   void read_burst_(uint8_t reg, uint8_t *data, size_t len);
   void enter_rx_();
@@ -234,7 +235,12 @@ class MaxRF : public Component,
   float rssi_peak_{-200.0f};
   float rssi_floor_{0.0f};
   float rssi_peak_summary_{-200.0f};
-  int8_t freqest_peak_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
+  int8_t freqest_peak_{0};
+  int8_t freq_offset_{0};      // FSCTRL0, gespeichert
+  bool rx_seen_{false};        // mindestens ein gültiges Telegramm empfangen
+  int8_t tune_samples_[3]{0, 0, 0};
+  uint8_t tune_count_{0};
+  ESPPreferenceObject foff_pref_;  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};

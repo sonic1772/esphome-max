@@ -4,6 +4,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/preferences.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
@@ -241,9 +242,46 @@ void MaxRF::sample_rssi_(uint32_t now) {
                this->freqest_peak_ * 1.587f);
     if (this->rssi_peak_ > this->rssi_peak_summary_)
       this->rssi_peak_summary_ = this->rssi_peak_;
+    if (this->rssi_peak_ > -85.0f)
+      this->auto_tune_(this->freqest_peak_);
     this->rssi_peak_ = -200.0f;
     this->rssi_window_ms_ = now;
   }
+}
+
+// Automatische Frequenzkorrektur: Solange noch kein gültiges Telegramm empfangen wurde, die geschätzte
+// Abweichung kräftiger Signale sammeln. Sind 3 Messungen einig und liegt die Abweichung über ~6 kHz,
+// wird sie auf FSCTRL0 aufaddiert (wie in TI DN015 beschrieben) und gespeichert. Das wiederholt sich,
+// bis Telegramme durchkommen – auch wenn die erste Messung am Rand des Messbereichs liegt.
+void MaxRF::auto_tune_(int8_t freqest) {
+  if (this->rx_seen_)
+    return;
+  this->tune_samples_[this->tune_count_ % 3] = freqest;
+  this->tune_count_++;
+  if (this->tune_count_ < 3)
+    return;
+  int8_t a = this->tune_samples_[0], b = this->tune_samples_[1], c = this->tune_samples_[2];
+  int8_t lo = std::min(a, std::min(b, c)), hi = std::max(a, std::max(b, c));
+  if (hi - lo > 2)
+    return;  // uneinig – vermutlich verschiedene Sender
+  int8_t med = std::max(lo, std::min(int8_t(a + b + c - lo - hi), hi));
+  if (med > -4 && med < 4)
+    return;
+  int nv = std::max(-120, std::min(120, int(this->freq_offset_) + med));
+  if (nv == this->freq_offset_)
+    return;
+  this->freq_offset_ = int8_t(nv);
+  this->tune_count_ = 0;
+  this->foff_pref_.save(&this->freq_offset_);
+  this->strobe_(CC_SIDLE);
+  this->write_reg_(0x0C, uint8_t(this->freq_offset_));
+  this->strobe_(CC_SCAL);
+  uint32_t start = millis();
+  while (this->read_status_(CC_MARCSTATE) != MARC_IDLE && millis() - start < 10) {
+  }
+  this->enter_rx_();
+  ESP_LOGW(TAG, "Frequenzkorrektur angepasst: %+.1f kHz (FSCTRL0=%d) – gemessene Abweichung war %+.1f kHz",
+           this->freq_offset_ * 1.587f, this->freq_offset_, med * 1.587f);
 }
 
 float MaxRF::read_rssi_() {
@@ -308,6 +346,7 @@ void MaxRF::configure_radio_() {
       }
     }
   }
+  this->write_reg_(0x0C, uint8_t(this->freq_offset_));  // FSCTRL0: Frequenzkorrektur (Quarzabweichung)
   if (this->cfg_mismatch_)
     ESP_LOGE(TAG, "%u Register des CC1101 lassen sich nicht richtig setzen – SPI-Verbindung (MOSI/SCK/CSN) prüfen",
              this->cfg_mismatch_);
@@ -392,6 +431,7 @@ void MaxRF::check_rx_() {
     this->rx_errors_++;
     return;
   }
+  this->rx_seen_ = true;
   this->handle_packet_(buf, len, rssi);
 }
 
@@ -803,6 +843,9 @@ bool MaxRF::forget_device(uint32_t address) {
 
 void MaxRF::setup() {
   this->paired_pref_ = global_preferences->make_preference<PairedTable>(fnv1_hash("max_rf_paired"));
+  this->foff_pref_ = global_preferences->make_preference<int8_t>(fnv1_hash("max_rf_freq_offset"));
+  if (!this->foff_pref_.load(&this->freq_offset_))
+    this->freq_offset_ = 0;
   if (!this->paired_pref_.load(&this->paired_) || this->paired_.count > MAX_PAIRED)
     this->paired_.count = 0;
   this->last_summary_ms_ = millis();
@@ -865,11 +908,13 @@ void MaxRF::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "eQ-3 MAX!\n"
                 "  CC1101-Version: 0x%02X, Register %s, Synthesizer %s (FSCAL1=0x%02X)\n"
+                "  Frequenzkorrektur: %+.1f kHz\n"
                 "  Zentralenadresse: %06" PRIX32 "\n"
                 "  Sendezeitbremse: %s\n"
                 "  Übersicht alle: %" PRIu32 " s",
                 this->chip_version_, this->cfg_mismatch_ ? "FEHLERHAFT" : "ok",
-                this->fscal1_ == 0x3F ? "RASTET NICHT EIN" : "ok", this->fscal1_, this->address_, this->brake_enabled_ ? "an" : "AUS",
+                this->fscal1_ == 0x3F ? "RASTET NICHT EIN" : "ok", this->fscal1_, this->freq_offset_ * 1.587f,
+                this->address_, this->brake_enabled_ ? "an" : "AUS",
                 this->summary_interval_ms_ / 1000);
   ESP_LOGCONFIG(TAG, "  Angelernte Geräte: %u", this->paired_.count);
   for (uint8_t i = 0; i < this->paired_.count; i++) {
