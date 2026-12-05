@@ -90,6 +90,10 @@ Andere Pins sind möglich; dann in `spi:` und `max_rf:` anpassen. Kabel kurz hal
 
 Ohne angeschlossenes oder falsch verkabeltes Modul meldet das Log „CC1101 antwortet nicht“.
 
+**Frequenzabweichung bei günstigen Modulen:** Manche CC1101-Module (oft grüne 8-Pin-Module mit Chip-Version `0x04`) haben einen ungenauen Quarz und liegen 50–70 kHz neben 868,3 MHz. Symptom: SPI und Register sind in Ordnung, im Debug-Log steht „Funkaktivität: Spitze … dBm, Frequenzabweichung +23.8 kHz“ (Rand des Messbereichs), aber es wird kein Telegramm erkannt. Die Komponente korrigiert das automatisch: Solange noch nichts empfangen wurde, verschiebt sie die Frequenz schrittweise (`FSCTRL0`), bis Telegramme durchkommen, und speichert den Wert. Die Startausgabe zeigt ihn als „Frequenzkorrektur: +xx kHz“. Das kann einige Minuten dauern, weil dafür Funkverkehr der Geräte nötig ist.
+
+**Diagnose im Log:** Startausgabe „CC1101-Version …, Register ok/FEHLERHAFT, Synthesizer ok/RASTET NICHT EIN“; Übersicht alle 10 min mit Empfangspegel (Rauschen/Spitze) und Funkchip-Status. Hängt GDO0 nicht am angegebenen Pin, wird das erkannt und per SPI weiter empfangen (Warnung im Log); GDO2 meldet Pakete genauso wie GDO0.
+
 ## Einrichtung
 
 ### Empfohlen: Funkbrücke + Begleit-Integration
