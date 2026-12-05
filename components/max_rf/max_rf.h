@@ -233,7 +233,8 @@ class MaxRF : public Component,
   uint32_t rssi_window_ms_{0};
   float rssi_peak_{-200.0f};
   float rssi_floor_{0.0f};
-  float rssi_peak_summary_{-200.0f};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
+  float rssi_peak_summary_{-200.0f};
+  int8_t freqest_peak_{0};  // Register, die sich nicht setzen ließen  // GDO-Leitung kommt nicht an: Empfang per PKTSTATUS
 
   // Sendezeit: 60 Eimer à 1 Minute
   uint32_t airtime_buckets_[60]{};

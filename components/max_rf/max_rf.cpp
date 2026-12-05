@@ -228,13 +228,17 @@ void MaxRF::sample_rssi_(uint32_t now) {
     return;
   this->rssi_sample_ms_ = now;
   float r = this->read_rssi_();
-  if (r > this->rssi_peak_)
+  if (r > this->rssi_peak_) {
     this->rssi_peak_ = r;
+    // Geschätzte Frequenzabweichung des empfangenen Signals (FREQEST, 26 MHz / 2^14 ≈ 1,587 kHz je Schritt)
+    this->freqest_peak_ = int8_t(this->read_status_(0x32));
+  }
   if (r < this->rssi_floor_)
     this->rssi_floor_ = r;
   if (now - this->rssi_window_ms_ >= 1000) {
     if (this->rssi_peak_ > -85.0f)
-      ESP_LOGD(TAG, "Funkaktivität: Spitze %.0f dBm", this->rssi_peak_);
+      ESP_LOGD(TAG, "Funkaktivität: Spitze %.0f dBm, Frequenzabweichung %+.1f kHz", this->rssi_peak_,
+               this->freqest_peak_ * 1.587f);
     if (this->rssi_peak_ > this->rssi_peak_summary_)
       this->rssi_peak_summary_ = this->rssi_peak_;
     this->rssi_peak_ = -200.0f;
