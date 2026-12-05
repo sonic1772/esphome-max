@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 from pathlib import Path
 
 import voluptuous as vol
@@ -58,16 +60,21 @@ async def _async_register_panel(hass: HomeAssistant, entry: MaxConfigEntry) -> N
         hass.data[f"{DOMAIN}_static"] = True
     if PANEL_URL in hass.data.get(frontend.DATA_PANELS, {}):
         return
-    manifest_version = "0.2.0"
+    # Version und Prüfsumme der Seite in die URL, damit der Browser nach einem Update die neue Seite lädt
+    from homeassistant.loader import async_get_integration
+
+    version = str((await async_get_integration(hass, DOMAIN)).version)
+    panel_file = Path(__file__).parent / "frontend" / "panel.js"
+    digest = await hass.async_add_executor_job(lambda: hashlib.md5(panel_file.read_bytes()).hexdigest()[:8])
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
         webcomponent_name="esphome-max-panel",
         sidebar_title="MAX! Heizung",
         sidebar_icon="mdi:radiator",
-        module_url=f"{STATIC_URL}/panel.js?v={manifest_version}",
+        module_url=f"{STATIC_URL}/panel.js?v={version}-{digest}",
         require_admin=True,
-        config={"entry_id": entry.entry_id},
+        config={"entry_id": entry.entry_id, "version": version},
     )
 
 

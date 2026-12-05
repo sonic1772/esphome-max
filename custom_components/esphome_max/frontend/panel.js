@@ -2,6 +2,8 @@
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
 // Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
+const PANEL_VERSION = "0.5.8";  // muss zur Version in manifest.json passen
+
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",
   0x10: "ConfigWeekProfile", 0x11: "ConfigTemperatures", 0x12: "ConfigValve",
@@ -472,8 +474,11 @@ class EsphomeMaxPanel extends HTMLElement {
     }).join("");
 
     const html = `
-      <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div></div>
+      <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div><span class="ver">v${PANEL_VERSION}</span></div>
       <div class="page">
+        ${this._panel?.config?.version && this._panel.config.version !== PANEL_VERSION
+          ? `<div class="note bad" style="margin-bottom:12px">Diese Seite ist veraltet (geladen v${PANEL_VERSION}, installiert v${esc(this._panel.config.version)}). Bitte die Seite neu laden bzw. in der App den Frontend-Cache zurücksetzen.</div>`
+          : ""}
         <div class="hcard"><div class="card bridge">
           <div class="dh">
             <div class="ic"><ha-icon icon="mdi:radio-tower"></ha-icon></div>
@@ -489,6 +494,8 @@ class EsphomeMaxPanel extends HTMLElement {
         ${(() => { const a = Object.keys(this._week)[0]; const dv = a && d.devices.find((x) => x.address === a); return dv ? `<div class="dlg-wrap">${this._weekEditor(dv, this._week[a])}</div>` : ""; })()}
         <div class="hcard"><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></div>
       </div>`;
+    if (html === this._lastHtml && root.querySelector(".app")) return;  // nichts geändert
+    this._lastHtml = html;
     let app = root.querySelector(".app");
     if (!app) {
       root.innerHTML = `<style>${this._css()}</style><div class="app"></div>`;
@@ -633,6 +640,7 @@ class EsphomeMaxPanel extends HTMLElement {
       .app { display:flex; flex-direction:column; flex:1; min-height:0; }
       .toolbar { display:flex; align-items:center; height:56px; padding:0 12px; flex:none; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, white); font-size:20px; }
       .main-title { margin-left: 8px; }
+      .ver { margin-left: auto; font-size: 12px; opacity: .6; }
       .page { flex:1; overflow-y:auto; padding: 16px; box-sizing:border-box; }
       .page > * { max-width: 1400px; margin-left:auto; margin-right:auto; }
       h2 { font-weight: 400; font-size: 20px; margin: 24px 4px 10px; }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -98,6 +100,10 @@ class MaxDevice:
             "vwt": self.vwt,
             "vwc": self.vwc,
             "week_profile": self.week_profile,
+            # letzter bekannter Zustand – damit nach einem Neustart die Bedienung sofort da ist
+            "state": dataclasses.asdict(self.state),
+            "rssi": self.rssi,
+            "last_seen": self.last_seen,
         }
 
     @classmethod
@@ -113,6 +119,9 @@ class MaxDevice:
             vwt=d.get("vwt"),
             vwc=_migrate_vwc(d.get("vwc")),
             week_profile=d.get("week_profile") or {},
+            state=P.DeviceState(**{k: v for k, v in (d.get("state") or {}).items() if k in P.DeviceState.__dataclass_fields__}),
+            rssi=d.get("rssi"),
+            last_seen=d.get("last_seen"),
         )
 
 
@@ -188,12 +197,7 @@ class MaxHub:
         self._vwc_retry.clear()
 
     async def async_save(self) -> None:
-        await self.store.async_save(
-            {
-                "bridge_device_id": self.bridge_device_id,
-                "devices": [d.to_store() for d in self.devices.values()],
-            }
-        )
+        await self.store.async_save(self._store_data())
 
     # ------------------------------------------------------------------ ESP-Aktionen
 
@@ -347,7 +351,15 @@ class MaxHub:
         return dev
 
     @callback
+    def _store_data(self) -> dict:
+        return {
+            "bridge_device_id": self.bridge_device_id,
+            "devices": [d.to_store() for d in self.devices.values()],
+        }
+
     def _signal(self, address: int) -> None:
+        # Zustand verzögert sichern (höchstens alle 60 s ein Schreibvorgang)
+        self.store.async_delay_save(self._store_data, 60)
         async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(entry_id=self.entry.entry_id, address=address))
 
     def device_info(self, dev: MaxDevice) -> dr.DeviceInfo:
