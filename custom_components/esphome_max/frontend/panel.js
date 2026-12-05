@@ -82,6 +82,38 @@ function profileErrors(segs) {
   return errs;
 }
 
+// Bestehendes DOM an neues HTML angleichen, statt es zu ersetzen. So bleiben Scrollposition,
+// Fokus, geöffnete Auswahllisten und gezeichnete HA-Elemente erhalten (kein Springen beim Aktualisieren).
+function morph(from, to) {
+  if (from.nodeType !== to.nodeType || from.nodeName !== to.nodeName) {
+    from.replaceWith(to.cloneNode(true));
+    return;
+  }
+  if (from.nodeType === Node.TEXT_NODE || from.nodeType === Node.COMMENT_NODE) {
+    if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
+    return;
+  }
+  if (from.nodeType !== Node.ELEMENT_NODE) return;
+  for (const a of Array.from(from.attributes)) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+  for (const a of Array.from(to.attributes)) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+  const focused = from.getRootNode().activeElement === from;
+  const fc = Array.from(from.childNodes);
+  const tc = Array.from(to.childNodes);
+  for (let i = 0; i < tc.length; i++) {
+    if (i < fc.length) morph(fc[i], tc[i]);
+    else from.appendChild(tc[i].cloneNode(true));
+  }
+  for (let i = tc.length; i < fc.length; i++) fc[i].remove();
+  if (!focused) {
+    if (from.tagName === "INPUT" && from.value !== (to.getAttribute("value") ?? "")) from.value = to.getAttribute("value") ?? "";
+    if (from.tagName === "SELECT") {
+      const sel = to.querySelector("option[selected]");
+      const v = sel ? sel.value : (to.options[0]?.value ?? "");
+      if (from.value !== v) from.value = v;
+    }
+  }
+}
+
 class EsphomeMaxPanel extends HTMLElement {
   constructor() {
     super();
@@ -93,6 +125,17 @@ class EsphomeMaxPanel extends HTMLElement {
     this._tab = {};    // offener Tab je Gerät
     this._week = {};   // offener Tages-Editor je Gerät
     this._msg = {};    // Hinweis je Gerät
+    // Ereignisse zentral abfangen (die Elemente bleiben beim Aktualisieren bestehen)
+    this.shadowRoot.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-act]");
+      if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
+      this._onAction(e, el);
+    });
+    this.shadowRoot.addEventListener("change", (e) => {
+      const el = e.target;
+      if (el.dataset?.pick) this._pick[el.dataset.pick] = el.value;
+      if (el.dataset?.act && (el.tagName === "SELECT" || el.tagName === "INPUT")) this._onAction(e, el);
+    });
   }
 
   set hass(hass) {
@@ -405,7 +448,7 @@ class EsphomeMaxPanel extends HTMLElement {
   _render() {
     const root = this.shadowRoot;
     if (this._error && !this._data) {
-      root.innerHTML = `<style>${this._css()}</style><div class="page"><div class="hcard"><div class="card">Fehler: ${esc(this._error)}</div></div></div>`;
+      root.innerHTML = `<style>${this._css()}</style><div class="page"><div class="hcard"><div class="card">Fehler: ${esc(this._error)}</div></div></div>`;  // ohne .app: nächster Aufbau komplett
       return;
     }
     if (!this._data) {
@@ -428,13 +471,7 @@ class EsphomeMaxPanel extends HTMLElement {
       return `<tr><td>${t}</td><td>${m.src} → ${m.dst}</td><td>${esc(TYPE_NAMES[m.type] || m.type)}</td><td class="mono col-data">${esc(m.payload)}</td><td>${fmtNum(m.rssi, 0)}</td></tr>`;
     }).join("");
 
-    // Scrollposition der Seite halten
-    const scroller = this.shadowRoot.querySelector(".page");
-    const scroll = scroller ? scroller.scrollTop : 0;
-    const dlgB = this.shadowRoot.querySelector(".dlg-b");
-    const dlgScroll = dlgB ? dlgB.scrollTop : 0;
-    root.innerHTML = `
-      <style>${this._css()}</style>
+    const html = `
       <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div></div>
       <div class="page">
         <div class="hcard"><div class="card bridge">
@@ -452,21 +489,18 @@ class EsphomeMaxPanel extends HTMLElement {
         ${(() => { const a = Object.keys(this._week)[0]; const dv = a && d.devices.find((x) => x.address === a); return dv ? `<div class="dlg-wrap">${this._weekEditor(dv, this._week[a])}</div>` : ""; })()}
         <div class="hcard"><div class="card"><div class="body tablewrap"><table><thead><tr><th>Zeit</th><th>Von → An</th><th>Typ</th><th class="col-data">Daten</th><th>dBm</th></tr></thead><tbody>${log || `<tr><td colspan="5">–</td></tr>`}</tbody></table></div></div></div>
       </div>`;
-    const page = root.querySelector(".page");
-    if (page) {
-      page.scrollTop = scroll;
-      requestAnimationFrame(() => { if (page.scrollTop !== scroll) page.scrollTop = scroll; });
+    let app = root.querySelector(".app");
+    if (!app) {
+      root.innerHTML = `<style>${this._css()}</style><div class="app"></div>`;
+      app = root.querySelector(".app");
+      app.innerHTML = html;
+    } else {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = `<div class="app">${html}</div>`;
+      morph(app, tpl.content.firstElementChild);
     }
-    const nb = root.querySelector(".dlg-b");
-    if (nb) nb.scrollTop = dlgScroll;
-
     const menu = root.querySelector("ha-menu-button");
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
-    root.querySelectorAll("select[data-pick]").forEach((el) => el.addEventListener("change", () => { this._pick[el.dataset.pick] = el.value; }));
-    root.querySelectorAll("[data-act]").forEach((el) => {
-      const ev = el.tagName === "SELECT" || el.tagName === "INPUT" ? "change" : "click";
-      el.addEventListener(ev, (e) => this._onAction(e, el));
-    });
   }
 
   async _onAction(e, el) {
@@ -596,6 +630,7 @@ class EsphomeMaxPanel extends HTMLElement {
       :host { display:block; background: var(--primary-background-color); height:100vh; color: var(--primary-text-color);
         --mx-accent: var(--primary-color); --mx-muted: var(--secondary-text-color); --mx-div: var(--divider-color); --mx-card: var(--card-background-color, #1c1c1c);
         display:flex; flex-direction:column; }
+      .app { display:flex; flex-direction:column; flex:1; min-height:0; }
       .toolbar { display:flex; align-items:center; height:56px; padding:0 12px; flex:none; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, white); font-size:20px; }
       .main-title { margin-left: 8px; }
       .page { flex:1; overflow-y:auto; padding: 16px; box-sizing:border-box; }
