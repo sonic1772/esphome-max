@@ -2,7 +2,7 @@
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
 // Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
-const PANEL_VERSION = "0.6.1";  // muss zur Version in manifest.json passen
+const PANEL_VERSION = "0.6.2";  // muss zur Version in manifest.json passen
 
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",
@@ -545,7 +545,7 @@ class EsphomeMaxPanel extends HTMLElement {
       <div class="toolbar"><ha-menu-button></ha-menu-button><div class="main-title">MAX! Heizung</div><span class="ver">v${PANEL_VERSION}</span></div>
       <div class="page">
         ${this._panel?.config?.version && this._panel.config.version !== PANEL_VERSION
-          ? `<div class="note bad" style="margin-bottom:12px">Diese Seite ist veraltet (geladen v${PANEL_VERSION}, installiert v${esc(this._panel.config.version)}). Bitte die Seite neu laden bzw. in der App den Frontend-Cache zurücksetzen.</div>`
+          ? `<div class="note bad" style="margin-bottom:12px">Seite (v${PANEL_VERSION}) und laufende Integration (v${esc(this._panel.config.version)}) passen nicht zusammen. Nach einem Update bitte Home Assistant neu starten und danach die Seite neu laden.</div>`
           : ""}
         <div class="hcard"><div class="card bridge">
           <div class="dh">
@@ -643,7 +643,7 @@ class EsphomeMaxPanel extends HTMLElement {
         }
         setBusy("wird geschrieben …");
         const withP = this._linkedPartners(dev).length > 0;
-        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: addr, days: ds, points: JSON.parse(pts), include_partners: withP });
+        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: addr, days: ds, points: JSON.parse(pts), ...(withP ? { include_partners: true } : {}) });
         this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage werden kräftig, sobald sie quittiert sind." };
       } else if (act === "week-sync") {
         const partner = this._data.devices.find((d) => d.address === el.dataset.partner);
@@ -658,7 +658,8 @@ class EsphomeMaxPanel extends HTMLElement {
         const points = segs.map((s, k) => (k === segs.length - 1 ? { temperature: s.temperature } : { temperature: s.temperature, until: s.to }));
         setBusy("wird geschrieben …");
         const withPartners = w.partners !== false && this._linkedPartners(dev).length > 0;
-        await this._ws("esphome_max/set_week", { address: addr, days: WEEKDAYS.filter((d) => w.targets.has(d)), points, include_partners: withPartners });
+        // include_partners nur mitschicken, wenn gewünscht (ältere Integrationsstände kennen das Feld nicht)
+        await this._ws("esphome_max/set_week", { address: addr, days: WEEKDAYS.filter((d) => w.targets.has(d)), points, ...(withPartners ? { include_partners: true } : {}) });
         delete this._week[addr];
         this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage erscheinen, sobald sie quittiert sind." };
       } else if (act === "vwt-link") {
