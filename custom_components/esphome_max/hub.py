@@ -440,6 +440,13 @@ class MaxHub:
 
     # ------------------------------------------------------------------ Wandthermostat <-> Heizkörper
 
+    def linked_partners(self, address: int) -> list[int]:
+        """Adressen der verknüpften (quittierten) echten Partner, die hier angelernt sind."""
+        dev = self.devices.get(address)
+        if dev is None:
+            return []
+        return [int(k, 16) for k, v in dev.partners.items() if v.get("linked") and int(k, 16) in self.devices]
+
     async def async_link_wall(self, address: int, partner: int, link: bool = True) -> None:
         """Echtes Wandthermostat mit einem Heizkörper verknüpfen (oder trennen).
 

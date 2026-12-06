@@ -2,7 +2,7 @@
 // Ohne Build-Werkzeuge: einfaches Web Component, spricht per Websocket mit der Integration.
 // Wochenprogramm-Darstellung angelehnt an die Karte von eq3_max (ma-schmitz/eq3_max, MIT).
 
-const PANEL_VERSION = "0.6.0";  // muss zur Version in manifest.json passen
+const PANEL_VERSION = "0.6.1";  // muss zur Version in manifest.json passen
 
 const TYPE_NAMES = {
   0x00: "PairPing", 0x01: "PairPong", 0x02: "Ack", 0x03: "TimeInformation",
@@ -75,6 +75,21 @@ function profileDay(points) {
     from = to;
     return seg;
   });
+}
+function sameDay(a, b) {
+  const norm = (pts) => JSON.stringify((pts || []).map((p, k, arr) => [Number(p.temperature), k === arr.length - 1 ? "24:00" : (p.until || "24:00")]));
+  return norm(a) === norm(b);
+}
+// Programm als Gruppen gleicher Tage (spart Aufrufe)
+function weekGroups(profile) {
+  const groups = {};
+  for (const d of WEEKDAYS) {
+    const pts = profile?.[d];
+    if (!pts?.length) continue;
+    const clean = pts.map((p, k, a) => (k === a.length - 1 ? { temperature: Number(p.temperature) } : { temperature: Number(p.temperature), until: p.until }));
+    (groups[JSON.stringify(clean)] ||= []).push(d);
+  }
+  return groups;
 }
 function profileErrors(segs) {
   const errs = [];
@@ -360,6 +375,10 @@ class EsphomeMaxPanel extends HTMLElement {
 
   // ------------------------------------------------------------------ Wochenprogramm
 
+  _linkedPartners(dev) {
+    return (dev.partners || []).filter((p) => p.linked).map((p) => this._data.devices.find((d) => d.address === p.address)).filter(Boolean);
+  }
+
   _weekTab(dev) {
     const w = this._week[dev.address];
     const profile = dev.week_profile || {};
@@ -384,6 +403,14 @@ class EsphomeMaxPanel extends HTMLElement {
       html += `<div class="hint"><span class="legend"></span> blass = noch nicht geschrieben (Werksprogramm angenommen) – das Thermostat meldet sein Programm nicht</div>`;
     }
     html += `<div class="hint center">Tag antippen zum Bearbeiten · jeder Tag ≈ 1 s Sendezeit</div>`;
+    // Verknüpfte Geräte im selben Raum sollten dasselbe Programm haben
+    for (const p of this._linkedPartners(dev)) {
+      const diff = WEEKDAYS.filter((d) => profile[d]?.length && !sameDay(profile[d], p.week_profile?.[d]));
+      if (diff.length) {
+        html += `<div class="note warn"><span class="grow">Programm weicht von <b>${esc(p.name)}</b> ab (${diff.map((d) => DAY_SHORT[d]).join(", ")}). Verknüpfte Geräte sollten dasselbe Programm haben.</span>
+          <button class="btn sm" data-act="week-sync" data-addr="${dev.address}" data-partner="${p.address}" ${writing.length ? "disabled" : ""}>Übertragen</button></div>`;
+      }
+    }
     if (!w && dev.eq3_climate) {
       const eq3 = this._hass.states[dev.eq3_climate]?.attributes.wochenprogramm || {};
       const days = WEEKDAYS.filter((d) => eq3[d]?.length);
@@ -448,6 +475,8 @@ class EsphomeMaxPanel extends HTMLElement {
         ${WEEKDAYS.map((d) => `<button class="d ${w.targets.has(d) ? "on" : ""}" data-act="week-target" data-addr="${dev.address}" data-day="${d}">${DAY_SHORT[d]}</button>`).join("")}
         <button class="link" data-act="week-all" data-addr="${dev.address}">${n === 7 ? "keinen" : "alle"}</button>
       </div>
+      ${this._linkedPartners(dev).length ? `<label class="partners"><input type="checkbox" data-act="week-partners" data-addr="${dev.address}" ${w.partners !== false ? "checked" : ""}>
+        auch auf verknüpfte Geräte schreiben (${this._linkedPartners(dev).map((p) => esc(p.name)).join(", ")})</label>` : ""}
       ${errs.map((e) => `<div class="note bad">${e}</div>`).join("")}
       </div>
       <div class="dlg-f">
@@ -591,6 +620,7 @@ class EsphomeMaxPanel extends HTMLElement {
       if (act === "week-target") { const d = el.dataset.day; w.targets.has(d) ? w.targets.delete(d) : w.targets.add(d); return local(); }
       if (act === "week-all") { w.targets = w.targets.size === 7 ? new Set() : new Set(WEEKDAYS); return local(); }
       if (act === "week-cancel") { delete this._week[addr]; return local(); }
+      if (act === "week-partners") { w.partners = el.checked; return; }
       if (act === "week-copy") {
         const pts = el.value ? this._copyPoints(dev, el.value) : null;
         if (pts?.length) { w.segments = profileDay(pts); w.template = false; }
@@ -612,13 +642,23 @@ class EsphomeMaxPanel extends HTMLElement {
           (groups[JSON.stringify(pts)] ||= []).push(d);
         }
         setBusy("wird geschrieben …");
-        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: addr, days: ds, points: JSON.parse(pts) });
+        const withP = this._linkedPartners(dev).length > 0;
+        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: addr, days: ds, points: JSON.parse(pts), include_partners: withP });
         this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage werden kräftig, sobald sie quittiert sind." };
+      } else if (act === "week-sync") {
+        const partner = this._data.devices.find((d) => d.address === el.dataset.partner);
+        const groups = weekGroups(dev.week_profile);
+        const n = Object.values(groups).reduce((a, ds) => a + ds.length, 0);
+        if (!confirm(`Programm von ${dev.name} auf ${partner?.name || el.dataset.partner} übertragen? ${n} Funktelegramme (ca. ${n} s Sendezeit).`)) return;
+        setBusy("wird übertragen …");
+        for (const [pts, ds] of Object.entries(groups)) await this._ws("esphome_max/set_week", { address: el.dataset.partner, days: ds, points: JSON.parse(pts) });
+        this._msg[addr] = { text: "Wird übertragen – der Hinweis verschwindet, sobald alle Tage quittiert sind." };
       } else if (act === "week-write") {
         const segs = w.segments;
         const points = segs.map((s, k) => (k === segs.length - 1 ? { temperature: s.temperature } : { temperature: s.temperature, until: s.to }));
         setBusy("wird geschrieben …");
-        await this._ws("esphome_max/set_week", { address: addr, days: WEEKDAYS.filter((d) => w.targets.has(d)), points });
+        const withPartners = w.partners !== false && this._linkedPartners(dev).length > 0;
+        await this._ws("esphome_max/set_week", { address: addr, days: WEEKDAYS.filter((d) => w.targets.has(d)), points, include_partners: withPartners });
         delete this._week[addr];
         this._msg[addr] = { text: "Wird ans Thermostat geschickt – die Tage erscheinen, sobald sie quittiert sind." };
       } else if (act === "vwt-link") {
@@ -810,6 +850,8 @@ class EsphomeMaxPanel extends HTMLElement {
       .d { border:1px solid var(--mx-div); border-radius:999px; padding:4px 10px; font: inherit; font-size:12.5px; background:none; color: var(--primary-text-color); cursor:pointer; }
       .d.on { background: var(--mx-accent); border-color: var(--mx-accent); color: var(--text-primary-color, #fff); }
       select.copy { max-width: 220px; }
+      label.partners { display:flex; gap:8px; align-items:center; margin-top:10px; font-size:13px; color: var(--mx-muted); cursor:pointer; }
+      label.partners input { width:18px; height:18px; accent-color: var(--mx-accent); }
 
       /* Dialog (Tag bearbeiten) */
       .backdrop { position:fixed; inset:0; background: rgba(0,0,0,.5); z-index:10; }

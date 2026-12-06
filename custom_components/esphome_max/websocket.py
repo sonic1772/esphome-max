@@ -252,6 +252,7 @@ def _eq3_climate(hass: HomeAssistant, dev) -> str | None:
         vol.Required("address"): str,
         vol.Required("days"): [str],
         vol.Required("points"): [dict],
+        vol.Optional("include_partners", default=False): bool,
     }
 )
 @websocket_api.require_admin
@@ -263,7 +264,11 @@ async def ws_set_week(hass: HomeAssistant, connection: websocket_api.ActiveConne
         connection.send_error(msg["id"], "not_found", "Gerät unbekannt")
         return
     try:
-        await hub.async_set_week_profile(address, msg["days"], msg["points"])
+        targets = [address]
+        if msg.get("include_partners"):
+            targets += hub.linked_partners(address)
+        for addr in targets:
+            await hub.async_set_week_profile(addr, msg["days"], msg["points"])
     except (ValueError, KeyError, TypeError) as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
