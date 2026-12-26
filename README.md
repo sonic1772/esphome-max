@@ -43,6 +43,12 @@ Statt des Fühlers am Heizkörper regelt das Thermostat nach einem beliebigen Se
 3. Ab dann geht alle 5 Minuten (und bei Änderungen ab 0,2 K, höchstens einmal pro Minute) `WallThermostatControl` mit Soll- und Ist-Temperatur ans Thermostat. Kosten: rund 13 s Sendezeit pro Stunde.
 4. Meldet das Thermostat eine neue Solltemperatur an „sein“ Wandthermostat (jemand dreht am Rad, Wochenprogramm), quittiert der ESP sofort für die virtuelle Adresse.
 
+Mit der Begleit-Integration (ab 0.6.3) schickt das virtuelle Wandthermostat im Automatikbetrieb nicht blind den zuletzt gemeldeten Sollwert mit: Das Thermostat übernimmt die Solltemperatur aus `WallThermostatControl`, und ein alter Wert kurz nach einem Schaltpunkt würde das Wochenprogramm überschreiben. Hat das Gerät seit dem letzten Schaltpunkt nichts gemeldet, wird der Wert aus dem Programm geschickt; in den 10 Minuten vor einem Schaltpunkt gar nichts.
+
+### Uhrzeit
+
+Die Begleit-Integration (ab 0.6.4) stellt die Uhren aller Thermostate täglich um 03:17 Uhr auf die HA-Zeit (nach beiden Zeitumstellungen, gestaffelt im Abstand von 5 s). Fragt ein Gerät selbst nach der Uhrzeit (z. B. nach einem Batteriewechsel), antwortet sie sofort. Von Hand geht es mit der Taste „Uhrzeit senden“.
+
 ### Fensterkontakte
 
 **Virtuell** (z. B. Zigbee-Kontakt): am Heizkörper-`climate` unter `virtual_window_contact:` eigene Adresse + `contact_source` (binary_sensor, an = offen). Einmal „Mit Fensterkontakt verknüpfen“ drücken – danach schickt der ESP bei jeder Änderung `ShutterContactState` ans Thermostat, das dann auf die Fenster-auf-Temperatur geht.

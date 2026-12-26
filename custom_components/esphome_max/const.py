@@ -57,3 +57,8 @@ VWT_SWITCH_GUARD_MIN = 10
 # Virtueller Fensterkontakt: bei fehlender Quittung später erneut senden
 VWC_RETRIES = 3
 VWC_RETRY_S = 30
+
+# Täglicher Abgleich der Geräteuhren (lokale Zeit) und Abstand zwischen den Geräten
+TIME_SYNC_HOUR = 3
+TIME_SYNC_MINUTE = 17
+TIME_SYNC_GAP_S = 5

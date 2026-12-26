@@ -21,6 +21,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
+    async_track_time_change,
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
@@ -45,6 +46,9 @@ from .const import (
     VWT_DELTA,
     VWT_INTERVAL_S,
     VWT_MIN_GAP_S,
+    TIME_SYNC_GAP_S,
+    TIME_SYNC_HOUR,
+    TIME_SYNC_MINUTE,
     VWT_SWITCH_GUARD_MIN,
 )
 
@@ -209,6 +213,13 @@ class MaxHub:
 
         self._unsubs.append(async_call_later(self.hass, 30, _query))
 
+        # Uhrzeit täglich abgleichen. 03:17 liegt nach beiden Zeitumstellungen (02→03 und 03→02 Uhr).
+        self._unsubs.append(
+            async_track_time_change(
+                self.hass, self._daily_time_sync, hour=TIME_SYNC_HOUR, minute=TIME_SYNC_MINUTE, second=0
+            )
+        )
+
     async def async_unload(self) -> None:
         for unsub in self._unsubs:
             unsub()
@@ -346,6 +357,10 @@ class MaxHub:
         dev = self.devices.get(src)
         if dev is None:
             return
+        if msg_type == P.TIME_INFORMATION and not payload and dst == self.bridge_address:
+            # Gerät fragt nach der Uhrzeit (z. B. nach einem Batteriewechsel) – es empfängt gerade
+            _LOGGER.info("%s fragt nach der Uhrzeit", fmt(src))
+            self.hass.async_create_task(self.async_send_time(src, wake=False))
         dev.rssi = rssi
         dev.last_seen = time.time()
         new = P.decode(dev.device_type, msg_type, payload)
@@ -579,8 +594,24 @@ class MaxHub:
                 await self.async_send(address, P.CONFIG_WEEK_PROFILE, part, on_result=done)
         self._signal(address)
 
-    async def async_send_time(self, address: int) -> None:
-        await self.async_send(address, P.TIME_INFORMATION, P.time_information(dt_util.now()), wake=False)
+    async def async_send_time(self, address: int, wake: bool = True) -> None:
+        """Aktuelle HA-Zeit an ein Gerät. wake=False nur als direkte Antwort, solange das Gerät empfängt."""
+        await self.async_send(address, P.TIME_INFORMATION, P.time_information(dt_util.now()), wake=wake)
+
+    @callback
+    def _daily_time_sync(self, _now) -> None:
+        """Alle Thermostate nacheinander mit der HA-Zeit stellen (gestaffelt, je ~1 s Sendezeit)."""
+        delay = 0
+        for dev in list(self.devices.values()):
+            if dev.is_radiator or dev.is_wall:
+                self._unsubs.append(
+                    async_call_later(
+                        self.hass,
+                        delay,
+                        lambda _t, a=dev.address: self.hass.async_create_task(self.async_send_time(a)),
+                    )
+                )
+                delay += TIME_SYNC_GAP_S
 
     # ------------------------------------------------------------------ Virtuelles Wandthermostat / Fensterkontakt
 
