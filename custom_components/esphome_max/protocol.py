@@ -194,6 +194,29 @@ def parse_until(value) -> int:
     return DAY_END if total == 0 else total
 
 
+def program_at(week_profile: dict, now) -> tuple[float, int, int] | None:
+    """Laut Wochenprogramm gültiger Zeitraum zum Zeitpunkt now (lokale datetime).
+
+    Gibt (Temperatur, Beginn, Ende) in Minuten seit Mitternacht zurück, None bei unbekanntem Tag.
+    """
+    day = WEEKDAYS[(now.weekday() + 2) % 7]  # Python: Montag = 0; MAX!: Samstag = 0
+    points = week_profile.get(day)
+    if not points:
+        return None
+    minute = now.hour * 60 + now.minute
+    start = 0
+    for p in points:
+        try:
+            end = parse_until(p.get("until", "24:00"))
+            temp = float(p["temperature"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if minute < end:
+            return temp, start, end
+        start = end
+    return None
+
+
 def format_until(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 

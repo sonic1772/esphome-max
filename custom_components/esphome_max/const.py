@@ -51,6 +51,8 @@ DEFAULT_SETTINGS = {
 VWT_INTERVAL_S = 300
 VWT_MIN_GAP_S = 60
 VWT_DELTA = 0.2
+# So viele Minuten vor einem Schaltpunkt des Wochenprogramms schickt das virtuelle Wandthermostat nichts
+VWT_SWITCH_GUARD_MIN = 10
 
 # Virtueller Fensterkontakt: bei fehlender Quittung später erneut senden
 VWC_RETRIES = 3

@@ -45,6 +45,7 @@ from .const import (
     VWT_DELTA,
     VWT_INTERVAL_S,
     VWT_MIN_GAP_S,
+    VWT_SWITCH_GUARD_MIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,6 +80,8 @@ class MaxDevice:
     state: P.DeviceState = field(default_factory=P.DeviceState)
     rssi: float | None = None
     last_seen: float | None = None
+    # Wann das Gerät zuletzt eine Solltemperatur gemeldet hat (oder HA eine gesetzt hat), Unix-Zeit
+    target_at: float | None = None
 
     @property
     def is_radiator(self) -> bool:
@@ -107,6 +110,7 @@ class MaxDevice:
             "state": dataclasses.asdict(self.state),
             "rssi": self.rssi,
             "last_seen": self.last_seen,
+            "target_at": self.target_at,
         }
 
     @classmethod
@@ -126,6 +130,7 @@ class MaxDevice:
             state=P.DeviceState(**{k: v for k, v in (d.get("state") or {}).items() if k in P.DeviceState.__dataclass_fields__}),
             rssi=d.get("rssi"),
             last_seen=d.get("last_seen"),
+            target_at=d.get("target_at"),
         )
 
 
@@ -352,6 +357,8 @@ class MaxHub:
             for key, value in vars(new).items():
                 if value is not None:
                     setattr(dev.state, key, value)
+            if new.target is not None:
+                dev.target_at = time.time()
         self._signal(src)
 
     def _is_ours(self, address: int) -> bool:
@@ -507,6 +514,7 @@ class MaxHub:
         dev.state.mode = mode
         if temperature > 0:
             dev.state.target = temperature
+            dev.target_at = time.time()
         self._signal(address)
 
     async def async_comfort(self, address: int) -> None:
@@ -772,8 +780,10 @@ class MaxHub:
         if not (dev.vwt and dev.vwt.get("linked")):
             return
         temp = self.room_temperature(dev)
-        desired = dev.state.target
-        if temp is None or desired is None:
+        if temp is None:
+            return
+        desired = self._vwt_desired(dev)
+        if desired is None:
             return
         now = time.monotonic()
         last_t, last_ts = self._vwt_last.get(dev.address, (None, 0.0))
@@ -786,6 +796,32 @@ class MaxHub:
         await self.async_send(
             dev.address, P.WALL_THERMOSTAT_CONTROL, P.wall_thermostat_control(desired, temp), src=dev.vwt["address"]
         )
+
+    def _vwt_desired(self, dev: MaxDevice) -> float | None:
+        """Solltemperatur, die das virtuelle Wandthermostat mitschickt (None = jetzt nicht senden).
+
+        Das Heizkörperthermostat übernimmt die Solltemperatur aus WallThermostatControl. Schickt HA
+        kurz nach einem Schaltpunkt des Wochenprogramms noch den alten Sollwert, weil das Gerät den
+        neuen noch nicht gemeldet hat, wird der Schaltpunkt überschrieben. Im Automatikbetrieb gilt
+        deshalb: Hat das Gerät seit Beginn des laufenden Zeitraums keinen Sollwert gemeldet, wird der
+        Wert aus dem Programm geschickt; kurz vor einem Schaltpunkt wird gar nicht gesendet, falls die
+        Uhr des Geräts etwas vorgeht.
+        """
+        desired = dev.state.target
+        if dev.state.mode != P.MODE_AUTO:
+            return desired
+        now = dt_util.now()
+        prog = P.program_at(dev.week_profile, now)
+        if prog is None:
+            return desired
+        temp, start, end = prog
+        minute = now.hour * 60 + now.minute + now.second / 60
+        if end - minute <= VWT_SWITCH_GUARD_MIN:
+            return None
+        slot_start = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=start)
+        if dev.target_at is None or dev.target_at < slot_start.timestamp():
+            return temp
+        return desired
 
     def _cancel_vwc_retry(self, address: int) -> None:
         unsub = self._vwc_retry.pop(address, None)
