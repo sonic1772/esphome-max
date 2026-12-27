@@ -204,11 +204,7 @@ class MaxHub:
             delay = 0
             for dev in list(self.devices.values()):
                 if (dev.is_radiator or dev.is_wall) and dev.state.mode is None:
-                    self._unsubs.append(
-                        async_call_later(
-                            self.hass, delay, lambda _t, a=dev.address: self.hass.async_create_task(self.async_wakeup(a))
-                        )
-                    )
+                    self._later(delay, self.async_wakeup, dev.address)
                     delay += 5
 
         self._unsubs.append(async_call_later(self.hass, 30, _query))
@@ -604,14 +600,21 @@ class MaxHub:
         delay = 0
         for dev in list(self.devices.values()):
             if dev.is_radiator or dev.is_wall:
-                self._unsubs.append(
-                    async_call_later(
-                        self.hass,
-                        delay,
-                        lambda _t, a=dev.address: self.hass.async_create_task(self.async_send_time(a)),
-                    )
-                )
+                self._later(delay, self.async_send_time, dev.address)
                 delay += TIME_SYNC_GAP_S
+
+    def _later(self, delay: float, func, address: int) -> None:
+        """func(address) nach delay Sekunden im Event-Loop starten.
+
+        Der Rückruf muss als @callback markiert sein: Ein einfaches Lambda führt HA im Thread-Pool aus,
+        und hass.async_create_task von dort ist nicht erlaubt.
+        """
+
+        @callback
+        def _run(_now) -> None:
+            self.hass.async_create_task(func(address))
+
+        self._unsubs.append(async_call_later(self.hass, delay, _run))
 
     # ------------------------------------------------------------------ Virtuelles Wandthermostat / Fensterkontakt
 
