@@ -62,3 +62,6 @@ VWC_RETRY_S = 30
 TIME_SYNC_HOUR = 3
 TIME_SYNC_MINUTE = 17
 TIME_SYNC_GAP_S = 5
+# Ohne Quittung: so oft und in diesem Abstand (s) wiederholen
+TIME_SYNC_RETRIES = 2
+TIME_SYNC_RETRY_S = 60

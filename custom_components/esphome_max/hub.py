@@ -48,6 +48,8 @@ from .const import (
     VWT_MIN_GAP_S,
     TIME_SYNC_GAP_S,
     TIME_SYNC_HOUR,
+    TIME_SYNC_RETRIES,
+    TIME_SYNC_RETRY_S,
     TIME_SYNC_MINUTE,
     VWT_SWITCH_GUARD_MIN,
 )
@@ -600,8 +602,28 @@ class MaxHub:
         delay = 0
         for dev in list(self.devices.values()):
             if dev.is_radiator or dev.is_wall:
-                self._later(delay, self.async_send_time, dev.address)
+                self._later(delay, self._async_sync_time, dev.address)
                 delay += TIME_SYNC_GAP_S
+
+    async def _async_sync_time(self, address: int, attempt: int = 0) -> None:
+        """Zeit senden; ohne Quittung nach TIME_SYNC_RETRY_S bis zu TIME_SYNC_RETRIES-mal wiederholen."""
+
+        def done(result: str) -> None:
+            if result != "failed":
+                return
+            if attempt >= TIME_SYNC_RETRIES:
+                _LOGGER.warning("Uhrzeit an %s nicht angekommen (%d Versuche)", fmt(address), attempt + 1)
+                return
+
+            @callback
+            def _retry(_now) -> None:
+                self.hass.async_create_task(self._async_sync_time(address, attempt + 1))
+
+            self._unsubs.append(async_call_later(self.hass, TIME_SYNC_RETRY_S, _retry))
+
+        await self.async_send(
+            address, P.TIME_INFORMATION, P.time_information(dt_util.now()), wake=True, on_result=done
+        )
 
     def _later(self, delay: float, func, address: int) -> None:
         """func(address) nach delay Sekunden im Event-Loop starten.

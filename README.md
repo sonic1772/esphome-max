@@ -47,7 +47,7 @@ Mit der Begleit-Integration (ab 0.6.3) schickt das virtuelle Wandthermostat im A
 
 ### Uhrzeit
 
-Die Begleit-Integration (ab 0.6.4) stellt die Uhren aller Thermostate täglich um 03:17 Uhr auf die HA-Zeit (nach beiden Zeitumstellungen, gestaffelt im Abstand von 5 s). Fragt ein Gerät selbst nach der Uhrzeit (z. B. nach einem Batteriewechsel), antwortet sie sofort. Von Hand geht es mit der Taste „Uhrzeit senden“.
+Die Begleit-Integration (ab 0.6.4) stellt die Uhren aller Thermostate täglich um 03:17 Uhr auf die HA-Zeit (nach beiden Zeitumstellungen, gestaffelt im Abstand von 5 s). Quittiert ein Gerät nicht, wird es nach einer Minute bis zu zweimal erneut versucht. Fragt ein Gerät selbst nach der Uhrzeit (z. B. nach einem Batteriewechsel), antwortet sie sofort. Von Hand geht es mit der Taste „Uhrzeit senden“.
 
 ### Fensterkontakte
 
